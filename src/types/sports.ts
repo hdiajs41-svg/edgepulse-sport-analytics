@@ -106,6 +106,10 @@ export interface FootballMatch {
   homeTeam: FootballTeamStats;
   awayTeam: FootballTeamStats;
   isLiveApi?: boolean;
+  liveStatus?: 'pre' | 'in' | 'post';
+  liveStatusText?: string;
+  liveHomeScore?: number;
+  liveAwayScore?: number;
   marketOdds: MarketReferenceOdds;
   contextBadges: ContextBadge[];
   referee: RefereeProfile;
@@ -143,6 +147,10 @@ export interface NbaMatch {
   homeTeam: NbaTeamStats;
   awayTeam: NbaTeamStats;
   isLiveApi?: boolean;
+  liveStatus?: 'pre' | 'in' | 'post';
+  liveStatusText?: string;
+  liveHomeScore?: number;
+  liveAwayScore?: number;
   marketOdds: MarketReferenceOdds;
   contextBadges: ContextBadge[];
   referee: RefereeProfile;

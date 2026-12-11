@@ -26,49 +26,305 @@ const API_FOOTBALL_LEAGUE_IDS: Record<number, FootballLeague> = {
   140: 'La Liga',
 };
 
-function resolveFootballTeamStats(name: string, shortName?: string): FootballTeamStats {
+const ESPN_FOOTBALL_LEAGUES: Array<{ slug: string; league: FootballLeague }> = [
+  { slug: 'ger.1', league: 'Bundesliga' },
+  { slug: 'eng.1', league: 'Premier League' },
+  { slug: 'uefa.champions', league: 'Champions League' },
+  { slug: 'esp.1', league: 'La Liga' },
+];
+
+function formatEspnDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}${m}${d}`;
+}
+
+function americanToDecimal(american?: number | string): number | undefined {
+  if (american === undefined || american === null || american === '') return undefined;
+  const num = typeof american === 'string' ? parseFloat(american) : american;
+  if (!Number.isFinite(num) || num === 0) return undefined;
+  const dec = num > 0 ? 1 + num / 100 : 1 + 100 / Math.abs(num);
+  return Number(Math.max(1.05, Math.min(25, dec)).toFixed(2));
+}
+
+function parseEspnForm(raw?: string): FormResult[] | undefined {
+  if (!raw) return undefined;
+  const parsed: FormResult[] = [];
+  for (const ch of raw.toUpperCase()) {
+    if (ch === 'W' || ch === 'D' || ch === 'L') {
+      parsed.push(ch);
+    }
+  }
+  return parsed.length >= 3 ? parsed.slice(-5) : undefined;
+}
+
+function parseSoccerRecord(summary?: string): { wins: number; draws: number; losses: number } | null {
+  if (!summary) return null;
+  const parts = summary.split('-').map((p) => parseInt(p.trim(), 10));
+  if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+    return { wins: parts[0], draws: parts[1], losses: parts[2] };
+  }
+  return null;
+}
+
+function resolveFootballTeamStats(
+  name: string,
+  shortName?: string,
+  options?: {
+    color?: string;
+    formStr?: string;
+    recordSummary?: string;
+  }
+): FootballTeamStats {
   const lower = name.toLowerCase();
   const known = Object.values(FOOTBALL_TEAM_PROFILES).find(
     (p) =>
-      lower.includes(p.name.toLowerCase().split(' ')[0]) ||
+      lower.includes(p.name.toLowerCase()) ||
       p.name.toLowerCase().includes(lower) ||
       (shortName && p.shortName.toLowerCase() === shortName.toLowerCase())
   );
-  if (known) {
-    return { ...known, name };
-  }
 
   let hash = 0;
   for (let i = 0; i < name.length; i++) {
     hash = (hash * 31 + name.charCodeAt(i)) % 10000;
   }
-  const elo = 1660 + (hash % 210);
-  const goalsScoredPerGame = Number((1.15 + ((hash % 95) / 100)).toFixed(2));
-  const goalsConcededPerGame = Number((0.95 + (((hash >> 3) % 85) / 100)).toFixed(2));
+
+  const parsedForm = parseEspnForm(options?.formStr);
+  const rec = parseSoccerRecord(options?.recordSummary);
+
+  // Calibrate strength from real ESPN season record if available
+  const played = rec ? rec.wins + rec.draws + rec.losses : 0;
+  const ppg = played > 0 && rec ? (rec.wins * 3 + rec.draws) / played : null;
+
+  const badgeColor =
+    options?.color && /^[0-9a-fA-F]{6}$/.test(options.color)
+      ? `#${options.color}`
+      : known?.badgeColor ??
+        ['#3B82F6', '#0EA5E9', '#6366F1', '#14B8A6', '#F59E0B', '#EC4899'][hash % 6];
+
+  if (known) {
+    const calibratedElo =
+      ppg !== null ? Math.round(known.elo * 0.55 + (1520 + ppg * 175) * 0.45) : known.elo;
+    return {
+      ...known,
+      name,
+      shortName: (shortName || known.shortName).toUpperCase().slice(0, 4),
+      badgeColor,
+      elo: calibratedElo,
+      form: parsedForm ?? known.form,
+      streakLabel: options?.recordSummary ? `Bilanz ${options.recordSummary}` : known.streakLabel,
+    };
+  }
+
+  const elo =
+    ppg !== null ? Math.round(1510 + ppg * 185) : 1650 + (hash % 210);
+  const goalsScoredPerGame =
+    ppg !== null
+      ? Number(Math.max(0.75, Math.min(2.85, 0.85 + ppg * 0.62)).toFixed(2))
+      : Number((1.15 + (hash % 95) / 100).toFixed(2));
+  const goalsConcededPerGame =
+    ppg !== null
+      ? Number(Math.max(0.65, Math.min(2.4, 2.05 - ppg * 0.48)).toFixed(2))
+      : Number((0.95 + ((hash >> 3) % 85) / 100).toFixed(2));
+
   const formPool: FormResult[] = ['W', 'D', 'L'];
-  const form: FormResult[] = Array.from({ length: 5 }, (_, idx) => {
+  const fallbackForm: FormResult[] = Array.from({ length: 5 }, (_, idx) => {
     const val = (hash + idx * 7) % 10;
     if (val < 4) return formPool[0];
     if (val < 7) return formPool[1];
     return formPool[2];
   });
 
-  const palette = ['#3B82F6', '#0EA5E9', '#6366F1', '#14B8A6', '#F59E0B', '#EC4899'];
-
   return {
     id: name.toLowerCase().replace(/[^a-z0-9]/g, '-'),
     name,
-    shortName: (shortName || name.slice(0, 3)).toUpperCase().slice(0, 3),
-    badgeColor: palette[hash % palette.length],
+    shortName: (shortName || name.slice(0, 3)).toUpperCase().slice(0, 4),
+    badgeColor,
     elo,
-    form,
+    form: parsedForm ?? fallbackForm,
     goalsScoredPerGame,
     goalsConcededPerGame,
-    homeStrength: 68 + (hash % 22),
-    awayStrength: 58 + ((hash >> 2) % 22),
-    goalDifference: Math.round((goalsScoredPerGame - goalsConcededPerGame) * 14),
-    over25RatePct: 54 + (hash % 24),
+    homeStrength: Math.min(95, Math.max(55, Math.round(62 + (ppg ?? 1.4) * 12))),
+    awayStrength: Math.min(92, Math.max(48, Math.round(52 + (ppg ?? 1.4) * 12))),
+    goalDifference: Math.round((goalsScoredPerGame - goalsConcededPerGame) * Math.max(played, 12)),
+    over25RatePct: Math.min(80, Math.max(40, Math.round(44 + (goalsScoredPerGame + goalsConcededPerGame) * 6))),
+    streakLabel: options?.recordSummary ? `Bilanz ${options.recordSummary}` : undefined,
   };
+}
+
+interface EspnSoccerEvent {
+  id: string;
+  date: string;
+  status?: {
+    type?: {
+      state?: 'pre' | 'in' | 'post';
+      shortDetail?: string;
+    };
+  };
+  competitions?: Array<{
+    venue?: { fullName?: string; address?: { city?: string } };
+    competitors?: Array<{
+      homeAway?: 'home' | 'away';
+      score?: string;
+      form?: string;
+      records?: Array<{ summary?: string }>;
+      team?: {
+        displayName?: string;
+        shortDisplayName?: string;
+        abbreviation?: string;
+        color?: string;
+      };
+    }>;
+    odds?: Array<{
+      overUnder?: number;
+      homeTeamOdds?: { moneyLine?: number };
+      awayTeamOdds?: { moneyLine?: number };
+      drawOdds?: { moneyLine?: number };
+    }>;
+  }>;
+}
+
+async function fetchFromEspnFootball(): Promise<FootballMatch[]> {
+  const now = new Date();
+  // Fetch default scoreboard + today + next 3 days across all 4 leagues
+  const dayOffsets = [0, 1, 2, 3];
+  const dateParams = dayOffsets.map((d) => {
+    const dt = new Date(now.getTime() + d * 24 * 60 * 60 * 1000);
+    return formatEspnDate(dt);
+  });
+
+  const requests: Array<Promise<{ league: FootballLeague; events: EspnSoccerEvent[] }>> = [];
+
+  for (const { slug, league } of ESPN_FOOTBALL_LEAGUES) {
+    // Also fetch default scoreboard (for Champions League / current matchweek)
+    requests.push(
+      fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard`)
+        .then((r) => (r.ok ? r.json() : { events: [] }))
+        .then((json: { events?: EspnSoccerEvent[] }) => ({
+          league,
+          events: json.events ?? [],
+        }))
+        .catch(() => ({ league, events: [] }))
+    );
+
+    for (const dateStr of dateParams) {
+      requests.push(
+        fetch(
+          `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard?dates=${dateStr}`
+        )
+          .then((r) => (r.ok ? r.json() : { events: [] }))
+          .then((json: { events?: EspnSoccerEvent[] }) => ({
+            league,
+            events: json.events ?? [],
+          }))
+          .catch(() => ({ league, events: [] }))
+      );
+    }
+  }
+
+  const responses = await Promise.all(requests);
+  const seen = new Set<string>();
+  const matches: FootballMatch[] = [];
+
+  for (const { league, events } of responses) {
+    for (const ev of events) {
+      if (!ev.id || seen.has(ev.id)) continue;
+      const comp = ev.competitions?.[0];
+      const homeComp = comp?.competitors?.find((c) => c.homeAway === 'home');
+      const awayComp = comp?.competitors?.find((c) => c.homeAway === 'away');
+      if (!homeComp?.team?.displayName || !awayComp?.team?.displayName) continue;
+
+      seen.add(ev.id);
+
+      const state = ev.status?.type?.state ?? 'pre';
+      // Skip finished games older than 24h so schedule stays fresh & relevant
+      const kickoffMs = new Date(ev.date).getTime();
+      if (state === 'post' && now.getTime() - kickoffMs > 24 * 60 * 60 * 1000) {
+        continue;
+      }
+
+      const homeTeam = resolveFootballTeamStats(
+        homeComp.team.displayName,
+        homeComp.team.abbreviation,
+        {
+          color: homeComp.team.color,
+          formStr: homeComp.form,
+          recordSummary: homeComp.records?.[0]?.summary,
+        }
+      );
+
+      const awayTeam = resolveFootballTeamStats(
+        awayComp.team.displayName,
+        awayComp.team.abbreviation,
+        {
+          color: awayComp.team.color,
+          formStr: awayComp.form,
+          recordSummary: awayComp.records?.[0]?.summary,
+        }
+      );
+
+      const extras = createDefaultFootballExtras(homeTeam, awayTeam);
+
+      // Apply real ESPN market odds if available
+      const rawOdds = comp?.odds?.[0];
+      if (rawOdds) {
+        const homeDec = americanToDecimal(rawOdds.homeTeamOdds?.moneyLine);
+        const awayDec = americanToDecimal(rawOdds.awayTeamOdds?.moneyLine);
+        const drawDec = americanToDecimal(rawOdds.drawOdds?.moneyLine);
+        if (homeDec) extras.marketOdds.home = homeDec;
+        if (awayDec) extras.marketOdds.away = awayDec;
+        if (drawDec) extras.marketOdds.draw = drawDec;
+        if (typeof rawOdds.overUnder === 'number' && rawOdds.overUnder > 0) {
+          extras.marketOdds.totalLine = rawOdds.overUnder;
+        }
+      }
+
+      const venueName = comp?.venue?.fullName;
+      const venueCity = comp?.venue?.address?.city;
+      const venue = venueName
+        ? `${venueName}${venueCity ? `, ${venueCity}` : ''}`
+        : `${league} Stadion`;
+
+      const parsedHomeScore =
+        homeComp.score !== undefined ? parseInt(homeComp.score, 10) : undefined;
+      const parsedAwayScore =
+        awayComp.score !== undefined ? parseInt(awayComp.score, 10) : undefined;
+
+      matches.push({
+        id: `espn-fb-${ev.id}`,
+        sport: 'football',
+        league,
+        matchday:
+          state === 'in'
+            ? `LIVE · ${ev.status?.type?.shortDetail ?? 'Läuft'}`
+            : state === 'post'
+            ? `Beendet · ${ev.status?.type?.shortDetail ?? 'FT'}`
+            : `${league} Spieltag`,
+        kickoffIso: ev.date,
+        venue,
+        homeTeam,
+        awayTeam,
+        isLiveApi: true,
+        liveStatus: state,
+        liveStatusText: ev.status?.type?.shortDetail,
+        liveHomeScore: Number.isFinite(parsedHomeScore) ? parsedHomeScore : undefined,
+        liveAwayScore: Number.isFinite(parsedAwayScore) ? parsedAwayScore : undefined,
+        ...extras,
+      });
+    }
+  }
+
+  // Sort: live first, then upcoming chronologically, then recently finished
+  const order = { in: 0, pre: 1, post: 2 };
+  matches.sort((a, b) => {
+    const sa = order[a.liveStatus ?? 'pre'];
+    const sb = order[b.liveStatus ?? 'pre'];
+    if (sa !== sb) return sa - sb;
+    return new Date(a.kickoffIso).getTime() - new Date(b.kickoffIso).getTime();
+  });
+
+  return matches.slice(0, 28);
 }
 
 async function fetchFromFootballDataOrg(apiKey: string): Promise<FootballMatch[]> {
@@ -102,7 +358,7 @@ async function fetchFromFootballDataOrg(apiKey: string): Promise<FootballMatch[]
     return [];
   }
 
-  return data.matches.slice(0, 16).map((m) => {
+  return data.matches.slice(0, 20).map((m) => {
     const code = m.competition?.code ?? 'BL1';
     const league: FootballLeague = FOOTBALL_DATA_COMPETITIONS[code] ?? 'Bundesliga';
     const homeTeam = resolveFootballTeamStats(m.homeTeam.name, m.homeTeam.tla);
@@ -117,6 +373,7 @@ async function fetchFromFootballDataOrg(apiKey: string): Promise<FootballMatch[]
       homeTeam,
       awayTeam,
       isLiveApi: true,
+      liveStatus: 'pre',
       ...createDefaultFootballExtras(homeTeam, awayTeam),
     };
   });
@@ -163,12 +420,13 @@ async function fetchFromApiFootball(apiKey: string): Promise<FootballMatch[]> {
         homeTeam,
         awayTeam,
         isLiveApi: true,
+        liveStatus: 'pre',
         ...createDefaultFootballExtras(homeTeam, awayTeam),
       });
     }
   }
 
-  return results.slice(0, 16);
+  return results.slice(0, 20);
 }
 
 export async function fetchFootballMatches(
@@ -176,49 +434,57 @@ export async function fetchFootballMatches(
 ): Promise<FetchMatchesResult<FootballMatch>> {
   const nowIso = new Date().toISOString();
 
-  if (!settings.useLiveApis || !settings.footballApiKey.trim()) {
-    return {
-      matches: getMockFootballMatches(),
-      source: 'mock',
-      providerLabel: 'Pro Demo-Feed (Fußball)',
-      fetchedAt: nowIso,
-    };
+  // 1. If user explicitly configured a custom API key, try that first
+  if (settings.useLiveApis && settings.footballApiKey.trim()) {
+    try {
+      const customMatches =
+        settings.footballProvider === 'football-data'
+          ? await fetchFromFootballDataOrg(settings.footballApiKey.trim())
+          : await fetchFromApiFootball(settings.footballApiKey.trim());
+
+      if (customMatches.length > 0) {
+        return {
+          matches: customMatches,
+          source: 'live',
+          providerLabel:
+            settings.footballProvider === 'football-data'
+              ? 'Football-Data.org (Live)'
+              : 'API-Football (Live)',
+          fetchedAt: nowIso,
+        };
+      }
+    } catch {
+      // Fall through to free ESPN live feed
+    }
   }
 
+  // 2. Default: Free public ESPN Live Feed (real matches, zero API-key needed!)
   try {
-    const liveMatches =
-      settings.footballProvider === 'football-data'
-        ? await fetchFromFootballDataOrg(settings.footballApiKey.trim())
-        : await fetchFromApiFootball(settings.footballApiKey.trim());
-
-    if (liveMatches.length === 0) {
+    const espnMatches = await fetchFromEspnFootball();
+    if (espnMatches.length > 0) {
       return {
-        matches: getMockFootballMatches(),
-        source: 'mock',
-        providerLabel: 'Fallback (Keine anstehenden API-Spiele)',
-        notice:
-          'Die Live-API hat im aktuellen 7-Tage-Fenster keine Spiele geliefert. Pro Demo-Daten werden angezeigt.',
+        matches: espnMatches,
+        source: 'live',
+        providerLabel: 'ESPN Live-Feed (Echte Spiele)',
         fetchedAt: nowIso,
       };
     }
-
-    return {
-      matches: liveMatches,
-      source: 'live',
-      providerLabel:
-        settings.footballProvider === 'football-data'
-          ? 'Football-Data.org (Live)'
-          : 'API-Football (Live)',
-      fetchedAt: nowIso,
-    };
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unbekannter Fehler';
+    const message = err instanceof Error ? err.message : 'Netzwerkfehler';
     return {
       matches: getMockFootballMatches(),
       source: 'mock',
-      providerLabel: 'Fallback-Modus (Demo)',
-      notice: `Live-Abruf fehlgeschlagen (${message} – häufig CORS oder ungültiger Key). Demo-Daten geladen.`,
+      providerLabel: 'Offline-Fallback (Demo)',
+      notice: `Live-Spiele konnten nicht geladen werden (${message}). Demo-Daten werden angezeigt.`,
       fetchedAt: nowIso,
     };
   }
+
+  return {
+    matches: getMockFootballMatches(),
+    source: 'mock',
+    providerLabel: 'Offline-Fallback (Demo)',
+    notice: 'Aktuell keine anstehenden Spiele im Live-Feed gefunden. Demo-Daten werden angezeigt.',
+    fetchedAt: nowIso,
+  };
 }

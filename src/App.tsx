@@ -473,7 +473,7 @@ export function App() {
   return (
     <div className="flex min-h-screen flex-col">
       {/* Top Marquee Live-Ticker */}
-      <LiveTicker onSelectMatch={goToMatch} />
+      <LiveTicker items={allMatchItems} onSelectMatch={goToMatch} />
 
       {/* Fixed Navigation Header */}
       <Header

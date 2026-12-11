@@ -1,8 +1,10 @@
 import { AlertTriangle, Flame, Radio, TrendingDown } from 'lucide-react';
 import { LIVE_TICKER_EVENTS } from '../data/tickerAndTrendsMock';
-import { TickerEvent } from '../types/sports';
+import { MatchPrediction, SportMatch, TickerEvent } from '../types/sports';
+import { formatGermanDateTime } from '../utils/dateTime';
 
 interface LiveTickerProps {
+  items: Array<{ match: SportMatch; prediction: MatchPrediction }>;
   onSelectMatch: (matchId: string) => void;
 }
 
@@ -17,26 +19,95 @@ function CategoryBadge({ category }: { category: TickerEvent['category'] }) {
   if (category === 'ODDS DROP') {
     return (
       <span className="inline-flex items-center gap-1 rounded bg-blue-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-blue-300">
-        <TrendingDown className="h-3 w-3" /> ODDS DROP
+        <TrendingDown className="h-3 w-3" /> VALUE
       </span>
     );
   }
   if (category === 'INJURY') {
     return (
       <span className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-300">
-        <AlertTriangle className="h-3 w-3" /> INJURY
+        <AlertTriangle className="h-3 w-3" /> LIVE
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 rounded bg-orange-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-300">
-      <Radio className="h-3 w-3 animate-pulse" /> RADAR
+      <Radio className="h-3 w-3 animate-pulse" /> SPIELPLAN
     </span>
   );
 }
 
-export function LiveTicker({ onSelectMatch }: LiveTickerProps) {
-  const doubled = [...LIVE_TICKER_EVENTS, ...LIVE_TICKER_EVENTS];
+function buildDynamicTickerEvents(
+  items: Array<{ match: SportMatch; prediction: MatchPrediction }>
+): TickerEvent[] {
+  if (items.length === 0) return LIVE_TICKER_EVENTS;
+
+  const events: TickerEvent[] = [];
+
+  for (const { match: m, prediction: pred } of items.slice(0, 12)) {
+    const iso = m.sport === 'football' ? m.kickoffIso : m.tipoffIso;
+    const { relativeDay, timeLabel } = formatGermanDateTime(iso);
+
+    if (m.liveStatus === 'in') {
+      events.push({
+        id: `tk-live-${m.id}`,
+        category: 'INJURY',
+        sport: m.sport,
+        matchId: m.id,
+        text: `${m.league}: ${m.homeTeam.name} vs. ${m.awayTeam.name} (${m.liveStatusText ?? 'LIVE'})`,
+        highlight: `${m.liveHomeScore ?? 0}:${m.liveAwayScore ?? 0}`,
+      });
+      continue;
+    }
+
+    if (m.liveStatus === 'post') {
+      events.push({
+        id: `tk-post-${m.id}`,
+        category: 'LIVE',
+        sport: m.sport,
+        matchId: m.id,
+        text: `${m.league} Endstand: ${m.homeTeam.shortName} vs. ${m.awayTeam.shortName}`,
+        highlight: `${m.liveHomeScore ?? 0}:${m.liveAwayScore ?? 0}`,
+      });
+      continue;
+    }
+
+    if (pred) {
+      const homeEv = (pred.homeWinProb * m.marketOdds.home - 1) * 100;
+      const awayEv = (pred.awayWinProb * m.marketOdds.away - 1) * 100;
+      const bestEv = Math.max(homeEv, awayEv);
+      const favName = homeEv >= awayEv ? m.homeTeam.shortName : m.awayTeam.shortName;
+      const favOdds = homeEv >= awayEv ? m.marketOdds.home : m.marketOdds.away;
+
+      if (bestEv >= 4) {
+        events.push({
+          id: `tk-ev-${m.id}`,
+          category: bestEv >= 8 ? 'SHARP' : 'ODDS DROP',
+          sport: m.sport,
+          matchId: m.id,
+          text: `${m.league} (${relativeDay} ${timeLabel}): ${m.homeTeam.shortName} vs. ${m.awayTeam.shortName} · ${favName} @ ${favOdds.toFixed(2)}`,
+          highlight: `+${bestEv.toFixed(1)}% EV`,
+        });
+        continue;
+      }
+    }
+
+    events.push({
+      id: `tk-up-${m.id}`,
+      category: 'LIVE',
+      sport: m.sport,
+      matchId: m.id,
+      text: `${m.league}: ${m.homeTeam.name} vs. ${m.awayTeam.name}`,
+      highlight: `${relativeDay} ${timeLabel}`,
+    });
+  }
+
+  return events.length > 0 ? events : LIVE_TICKER_EVENTS;
+}
+
+export function LiveTicker({ items, onSelectMatch }: LiveTickerProps) {
+  const tickerItems = buildDynamicTickerEvents(items);
+  const doubled = [...tickerItems, ...tickerItems];
 
   return (
     <div className="relative z-40 overflow-hidden border-b border-slate-800/90 bg-[#06080C] py-1.5">
