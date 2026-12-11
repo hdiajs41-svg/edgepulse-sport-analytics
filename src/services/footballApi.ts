@@ -11,6 +11,7 @@ import {
   FOOTBALL_TEAM_PROFILES,
   getMockFootballMatches,
 } from '../data/footballMock';
+import { cachedFetchJson } from './apiCache';
 
 const FOOTBALL_DATA_COMPETITIONS: Record<string, FootballLeague> = {
   BL1: 'Bundesliga',
@@ -185,7 +186,7 @@ interface EspnSoccerEvent {
   }>;
 }
 
-async function fetchFromEspnFootball(): Promise<FootballMatch[]> {
+async function fetchFromEspnFootball(forceRefresh = false): Promise<FootballMatch[]> {
   const now = new Date();
   // Fetch default scoreboard + today + next 3 days across all 4 leagues
   const dayOffsets = [0, 1, 2, 3];
@@ -197,11 +198,12 @@ async function fetchFromEspnFootball(): Promise<FootballMatch[]> {
   const requests: Array<Promise<{ league: FootballLeague; events: EspnSoccerEvent[] }>> = [];
 
   for (const { slug, league } of ESPN_FOOTBALL_LEAGUES) {
-    // Also fetch default scoreboard (for Champions League / current matchweek)
     requests.push(
-      fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard`)
-        .then((r) => (r.ok ? r.json() : { events: [] }))
-        .then((json: { events?: EspnSoccerEvent[] }) => ({
+      cachedFetchJson<{ events?: EspnSoccerEvent[] }>(
+        `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard`,
+        { forceRefresh }
+      )
+        .then((json) => ({
           league,
           events: json.events ?? [],
         }))
@@ -210,11 +212,11 @@ async function fetchFromEspnFootball(): Promise<FootballMatch[]> {
 
     for (const dateStr of dateParams) {
       requests.push(
-        fetch(
-          `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard?dates=${dateStr}`
+        cachedFetchJson<{ events?: EspnSoccerEvent[] }>(
+          `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard?dates=${dateStr}`,
+          { forceRefresh }
         )
-          .then((r) => (r.ok ? r.json() : { events: [] }))
-          .then((json: { events?: EspnSoccerEvent[] }) => ({
+          .then((json) => ({
             league,
             events: json.events ?? [],
           }))
@@ -430,7 +432,8 @@ async function fetchFromApiFootball(apiKey: string): Promise<FootballMatch[]> {
 }
 
 export async function fetchFootballMatches(
-  settings: ApiSettings
+  settings: ApiSettings,
+  forceRefresh = false
 ): Promise<FetchMatchesResult<FootballMatch>> {
   const nowIso = new Date().toISOString();
 
@@ -460,7 +463,7 @@ export async function fetchFootballMatches(
 
   // 2. Default: Free public ESPN Live Feed (real matches, zero API-key needed!)
   try {
-    const espnMatches = await fetchFromEspnFootball();
+    const espnMatches = await fetchFromEspnFootball(forceRefresh);
     if (espnMatches.length > 0) {
       return {
         matches: espnMatches,

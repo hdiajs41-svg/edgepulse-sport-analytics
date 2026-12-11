@@ -1,21 +1,17 @@
+import { useState, useRef, useEffect } from 'react';
 import {
   Activity,
-  Bell,
   Calculator,
+  ChevronDown,
   Flame,
-  LayoutGrid,
-  LineChart,
-  Receipt,
+  ReceiptText,
   RefreshCw,
   Search,
   Settings,
-  ShieldAlert,
   Sliders,
-  Sparkles,
-  Trophy,
-  Users,
+  TrendingUp,
+  UserCheck,
   Wallet,
-  Zap,
 } from 'lucide-react';
 import { AppPage, SportType } from '../types/sports';
 
@@ -38,21 +34,6 @@ interface HeaderProps {
   bankrollUnits: number;
 }
 
-const NAV_ITEMS: Array<{
-  id: Exclude<AppPage, 'match-detail'>;
-  label: string;
-  icon: typeof LayoutGrid;
-}> = [
-  { id: 'matches', label: 'Spiele', icon: LayoutGrid },
-  { id: 'top-picks', label: 'Top Picks', icon: Sparkles },
-  { id: 'props', label: 'Player Props', icon: Users },
-  { id: 'trends', label: 'Trends', icon: Flame },
-  { id: 'simulator', label: 'Simulator', icon: Sliders },
-  { id: 'paper-trading', label: 'Paper-Trading', icon: LineChart },
-  { id: 'calculators', label: 'Rechner', icon: Calculator },
-  { id: 'settings', label: 'Einstellungen', icon: Settings },
-];
-
 export function Header({
   activePage,
   onSelectPage,
@@ -61,203 +42,304 @@ export function Header({
   footballCount,
   nbaCount,
   alertMatchCount,
-  minEvAlertThreshold,
   slipCount,
   isSlipOpen,
   onToggleSlip,
   onOpenSearch,
   isLoading,
   onRefresh,
-  onOpenDisclaimer,
   bankrollUnits,
 }: HeaderProps) {
+  const [openMenu, setOpenMenu] = useState<'picks' | 'tools' | null>(null);
+  const navRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  const isPicksActive = activePage === 'top-picks' || activePage === 'props';
+  const isToolsActive =
+    activePage === 'simulator' ||
+    activePage === 'calculators' ||
+    activePage === 'settings';
+
+  const navBtnClass = (active: boolean) =>
+    `inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+      active
+        ? 'bg-slate-800/90 text-white'
+        : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+    }`;
+
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#090B10]/95 backdrop-blur-xl">
-      <div className="mx-auto max-w-[1600px] px-4 sm:px-6">
-        {/* Top Row: Brand, Sport Filter, Global Search (Ctrl+K), Alerts & Bet-Slip Toggle */}
-        <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-          {/* Brand */}
-          <div className="flex items-center gap-3">
+    <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090B10]/95 backdrop-blur-md">
+      <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
+        {/* Brand */}
+        <button
+          type="button"
+          onClick={() => onSelectPage('matches')}
+          className="flex items-center gap-2.5 text-left"
+        >
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#00FF87]/15 text-[#00FF87]">
+            <Activity className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-sm font-extrabold tracking-tight text-white">
+                EdgePulse
+              </span>
+              <span className="rounded bg-[#00FF87]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#00FF87]">
+                PRO
+              </span>
+            </div>
+            <p className="hidden text-[11px] text-slate-400 sm:block">
+              Fußball &amp; NBA Analytics
+            </p>
+          </div>
+        </button>
+
+        {/* 5 Streamlined Navigation Items */}
+        <nav ref={navRef} className="hidden items-center gap-1 lg:flex">
+          <button
+            type="button"
+            onClick={() => onSelectPage('matches')}
+            className={navBtnClass(
+              activePage === 'matches' || activePage === 'match-detail'
+            )}
+          >
+            Spiele
+          </button>
+
+          {/* Dropdown 1: Top Picks & Props */}
+          <div className="relative">
             <button
               type="button"
-              onClick={() => onSelectPage('matches')}
-              className="flex items-center gap-2.5 text-left"
+              onClick={() =>
+                setOpenMenu((prev) => (prev === 'picks' ? null : 'picks'))
+              }
+              className={navBtnClass(isPicksActive)}
             >
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#00FF87]/35 bg-[#00FF87]/10 text-[#00FF87] shadow-lg shadow-[#00FF87]/10">
-                <Activity className="h-5 w-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-lg font-extrabold tracking-tight text-white">
-                    Edge<span className="text-[#00FF87]">Pulse</span>
-                  </span>
-                  <span className="rounded-md border border-[#00FF87]/30 bg-[#00FF87]/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#00FF87]">
-                    PRO
-                  </span>
-                </div>
-                <p className="hidden text-[11px] text-slate-400 sm:block">
-                  Quantitative Fußball &amp; NBA Analyse-Suite
-                </p>
-              </div>
+              <Flame className="h-3.5 w-3.5 text-[#00FF87]" />
+              Top Picks &amp; Props
+              {alertMatchCount > 0 && (
+                <span className="rounded-full bg-[#00FF87]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#00FF87]">
+                  {alertMatchCount}
+                </span>
+              )}
+              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
             </button>
-
-            {/* Global Sport Switcher */}
-            <div className="ml-1 flex rounded-xl border border-slate-800 bg-[#111520] p-1">
-              <button
-                type="button"
-                onClick={() => onSelectSport('all')}
-                className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                  activeSport === 'all'
-                    ? 'bg-slate-700 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Alle ({footballCount + nbaCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectSport('football')}
-                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                  activeSport === 'football'
-                    ? 'bg-blue-600 text-white shadow shadow-blue-600/30'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Trophy className="h-3.5 w-3.5" />
-                <span>Fußball</span>
-                <span className="font-mono-num hidden text-[11px] opacity-80 sm:inline">
-                  {footballCount}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectSport('nba')}
-                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                  activeSport === 'nba'
-                    ? 'bg-orange-500 text-white shadow shadow-orange-500/30'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Zap className="h-3.5 w-3.5" />
-                <span>NBA</span>
-                <span className="font-mono-num hidden text-[11px] opacity-80 sm:inline">
-                  {nbaCount}
-                </span>
-              </button>
-            </div>
+            {openMenu === 'picks' && (
+              <div className="absolute left-0 top-full mt-2 w-52 rounded-xl border border-slate-800 bg-[#111520] p-1.5 shadow-2xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectPage('top-picks');
+                    setOpenMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+                >
+                  <Flame className="h-4 w-4 text-[#00FF87]" />
+                  <div>
+                    <div>Top Value Picks</div>
+                    <div className="text-[10px] text-slate-400">
+                      Stärkste +EV-Kanten
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectPage('props');
+                    setOpenMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+                >
+                  <UserCheck className="h-4 w-4 text-slate-300" />
+                  <div>
+                    <div>Player Props</div>
+                    <div className="text-[10px] text-slate-400">
+                      10-Spiele-Form &amp; Usage
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Right Controls */}
-          <div className="flex items-center gap-2">
-            {/* Quick Search Ctrl+K */}
-            <button
-              type="button"
-              onClick={onOpenSearch}
-              className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-[#111520] px-3 py-1.5 text-xs text-slate-400 transition hover:border-slate-700 hover:text-white"
-            >
-              <Search className="h-3.5 w-3.5 text-[#00FF87]" />
-              <span className="hidden md:inline">Teams &amp; Spieler suchen...</span>
-              <kbd className="rounded border border-slate-700 bg-[#090B10] px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-                Strg+K
-              </kbd>
-            </button>
+          <button
+            type="button"
+            onClick={() => onSelectPage('trends')}
+            className={navBtnClass(activePage === 'trends')}
+          >
+            <TrendingUp className="h-3.5 w-3.5" />
+            Analyse &amp; Trends
+          </button>
 
-            {/* Value Alert Counter */}
-            <button
-              type="button"
-              onClick={() => onSelectPage('top-picks')}
-              title={`Aktiver Alert: Alle Picks mit über +${minEvAlertThreshold}% Value`}
-              className="hidden items-center gap-1.5 rounded-xl border border-[#00FF87]/30 bg-[#00FF87]/10 px-2.5 py-1.5 text-xs font-bold text-[#00FF87] transition hover:bg-[#00FF87]/20 xl:flex"
-            >
-              <Bell className="h-3.5 w-3.5" />
-              <span className="font-mono-num">{alertMatchCount}</span>
-              <span>Alerts (&gt;{minEvAlertThreshold}% EV)</span>
-            </button>
+          <button
+            type="button"
+            onClick={() => onSelectPage('paper-trading')}
+            className={navBtnClass(activePage === 'paper-trading')}
+          >
+            <Wallet className="h-3.5 w-3.5" />
+            Paper-Trading
+            <span className="font-mono-num text-[11px] text-slate-400">
+              {bankrollUnits.toFixed(0)}u
+            </span>
+          </button>
 
-            {/* Paper Bankroll Pill */}
+          {/* Dropdown 2: Tools */}
+          <div className="relative">
             <button
               type="button"
-              onClick={() => onSelectPage('paper-trading')}
-              title="Virtuelle Paper-Trading Bankroll"
-              className="hidden items-center gap-1.5 rounded-xl border border-slate-800 bg-[#111520] px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-slate-700 md:flex"
+              onClick={() =>
+                setOpenMenu((prev) => (prev === 'tools' ? null : 'tools'))
+              }
+              className={navBtnClass(isToolsActive)}
             >
-              <Wallet className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="font-mono-num font-bold text-white">
-                {bankrollUnits.toFixed(1)} U
-              </span>
+              <Sliders className="h-3.5 w-3.5" />
+              Tools
+              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
             </button>
+            {openMenu === 'tools' && (
+              <div className="absolute right-0 top-full mt-2 w-52 rounded-xl border border-slate-800 bg-[#111520] p-1.5 shadow-2xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectPage('simulator');
+                    setOpenMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+                >
+                  <Sliders className="h-4 w-4 text-slate-300" />
+                  <span>Was-wäre-wenn Simulator</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectPage('calculators');
+                    setOpenMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+                >
+                  <Calculator className="h-4 w-4 text-slate-300" />
+                  <span>Profi-Rechner Hub</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectPage('settings');
+                    setOpenMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-slate-800"
+                >
+                  <Settings className="h-4 w-4 text-slate-300" />
+                  <span>Einstellungen &amp; API-Keys</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </nav>
 
-            {/* Refresh */}
-            <button
-              type="button"
-              onClick={onRefresh}
-              disabled={isLoading}
-              title="Daten aktualisieren"
-              className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-800 bg-[#111520] text-slate-300 transition hover:border-slate-700 hover:text-white disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            </button>
+        {/* Right Actions */}
+        <div className="flex items-center gap-2">
+          {/* Compact Sport Switcher */}
+          <div className="hidden items-center rounded-lg bg-[#111520] p-0.5 text-xs sm:flex">
+            {(
+              [
+                { id: 'all', label: `Alle (${footballCount + nbaCount})` },
+                { id: 'football', label: 'Fußball' },
+                { id: 'nba', label: 'NBA' },
+              ] as const
+            ).map((sp) => (
+              <button
+                key={sp.id}
+                type="button"
+                onClick={() => onSelectSport(sp.id)}
+                className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
+                  activeSport === sp.id
+                    ? 'bg-slate-800 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {sp.label}
+              </button>
+            ))}
+          </div>
 
-            {/* Disclaimer */}
-            <button
-              type="button"
-              onClick={onOpenDisclaimer}
-              title="18+ Glücksspiel-Hinweis"
-              className="flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-400 transition hover:bg-amber-500/20"
-            >
-              <ShieldAlert className="h-4 w-4" />
-            </button>
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            title="Schnellsuche (Strg+K)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#111520] px-2.5 py-2 text-xs text-slate-300 transition hover:border-slate-700 hover:text-white"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline text-[11px] text-slate-500">
+              Strg+K
+            </span>
+          </button>
 
-            {/* Collapsible Right Bet-Slip Trigger */}
-            <button
-              type="button"
-              onClick={onToggleSlip}
-              className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
-                isSlipOpen || slipCount > 0
-                  ? 'border-[#00FF87]/50 bg-[#00FF87]/15 text-[#00FF87]'
-                  : 'border-slate-800 bg-[#111520] text-slate-200 hover:border-slate-700'
-              }`}
-            >
-              <Receipt className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Wettschein</span>
-              <span className="font-mono-num rounded-full bg-[#00FF87] px-1.5 py-0.2 text-[11px] font-extrabold text-[#090B10]">
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={isLoading}
+            title="Live-Daten neu laden"
+            className="rounded-lg border border-slate-800 bg-[#111520] p-2 text-slate-400 transition hover:border-slate-700 hover:text-white disabled:opacity-40"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleSlip}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition ${
+              isSlipOpen || slipCount > 0
+                ? 'bg-[#00FF87]/15 text-[#00FF87] hover:bg-[#00FF87]/25'
+                : 'border border-slate-800 bg-[#111520] text-slate-300 hover:text-white'
+            }`}
+          >
+            <ReceiptText className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Schein</span>
+            {slipCount > 0 && (
+              <span className="rounded-full bg-[#00FF87] px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
                 {slipCount}
               </span>
-            </button>
-          </div>
+            )}
+          </button>
         </div>
+      </div>
 
-        {/* Bottom Row: 8 Pro Navigation Tabs */}
-        <nav
-          aria-label="Hauptnavigation"
-          className="-mb-px flex items-center gap-1 overflow-x-auto pb-1 pt-0.5 no-scrollbar"
-        >
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive =
-              activePage === item.id ||
-              (activePage === 'match-detail' && item.id === 'matches');
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectPage(item.id)}
-                className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-bold transition ${
-                  isActive
-                    ? 'border-[#00FF87] text-white'
-                    : 'border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                }`}
-              >
-                <Icon
-                  className={`h-3.5 w-3.5 ${
-                    isActive ? 'text-[#00FF87]' : 'text-slate-500'
-                  }`}
-                />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+      {/* Mobile Compact Navigation Bar */}
+      <div className="flex items-center gap-1 overflow-x-auto border-t border-slate-800/60 px-4 py-2 lg:hidden">
+        {(
+          [
+            { id: 'matches', label: 'Spiele' },
+            { id: 'top-picks', label: 'Top Picks' },
+            { id: 'props', label: 'Props' },
+            { id: 'trends', label: 'Trends' },
+            { id: 'paper-trading', label: 'Paper' },
+            { id: 'simulator', label: 'Simulator' },
+            { id: 'calculators', label: 'Rechner' },
+            { id: 'settings', label: 'Setup' },
+          ] as Array<{ id: AppPage; label: string }>
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSelectPage(item.id)}
+            className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold ${
+              activePage === item.id
+                ? 'bg-slate-800 text-white'
+                : 'text-slate-400'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
     </header>
   );

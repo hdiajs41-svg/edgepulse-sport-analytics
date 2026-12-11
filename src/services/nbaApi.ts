@@ -9,6 +9,7 @@ import {
   getMockNbaMatches,
   NBA_TEAM_PROFILES,
 } from '../data/nbaMock';
+import { cachedFetchJson } from './apiCache';
 
 function formatEspnDate(date: Date): string {
   const y = date.getFullYear();
@@ -174,7 +175,7 @@ interface EspnNbaEvent {
   }>;
 }
 
-async function fetchFromEspnNba(): Promise<NbaMatch[]> {
+async function fetchFromEspnNba(forceRefresh = false): Promise<NbaMatch[]> {
   const now = new Date();
   const dayOffsets = [0, 1, 2];
   const urls = [
@@ -187,9 +188,8 @@ async function fetchFromEspnNba(): Promise<NbaMatch[]> {
 
   const responses = await Promise.all(
     urls.map((u) =>
-      fetch(u)
-        .then((r) => (r.ok ? r.json() : { events: [] }))
-        .then((json: { events?: EspnNbaEvent[] }) => json.events ?? [])
+      cachedFetchJson<{ events?: EspnNbaEvent[] }>(u, { forceRefresh })
+        .then((json) => json.events ?? [])
         .catch(() => [] as EspnNbaEvent[])
     )
   );
@@ -397,7 +397,8 @@ async function fetchFromApiSportsNba(apiKey: string): Promise<NbaMatch[]> {
 }
 
 export async function fetchNbaMatches(
-  settings: ApiSettings
+  settings: ApiSettings,
+  forceRefresh = false
 ): Promise<FetchMatchesResult<NbaMatch>> {
   const nowIso = new Date().toISOString();
 
@@ -427,7 +428,7 @@ export async function fetchNbaMatches(
 
   // 2. Default: Free public ESPN NBA Live Feed (real games, zero API-key needed!)
   try {
-    const espnMatches = await fetchFromEspnNba();
+    const espnMatches = await fetchFromEspnNba(forceRefresh);
     if (espnMatches.length > 0) {
       return {
         matches: espnMatches,

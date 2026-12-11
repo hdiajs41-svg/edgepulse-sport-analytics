@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, SearchX } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertCircle, ReceiptText, SearchX } from 'lucide-react';
 import {
   AlertSettings,
   ApiSettings,
@@ -29,6 +29,7 @@ import {
   evaluatePlayerProps,
 } from './engine/usageAndPropsEngine';
 import { generateAutoCombos } from './engine/correlationAndParlayEngine';
+import { autoSettlePaperTickets } from './engine/paperSettlementEngine';
 import { matchesTimeframe } from './utils/dateTime';
 import {
   decodeSlipFromUrl,
@@ -45,14 +46,43 @@ import { StatsOverview } from './components/StatsOverview';
 import { CardValueInputState, MatchCard } from './components/MatchCard';
 import { DisclaimerModal } from './components/DisclaimerModal';
 import { Footer } from './components/Footer';
-import { MatchDetailPage } from './pages/MatchDetailPage';
-import { TopPicksPage } from './pages/TopPicksPage';
-import { PlayerPropsPage } from './pages/PlayerPropsPage';
-import { TrendsPage } from './pages/TrendsPage';
-import { SimulatorPage } from './pages/SimulatorPage';
-import { PaperTradingPage } from './pages/PaperTradingPage';
-import { CalculatorsPage } from './pages/CalculatorsPage';
-import { SettingsPage } from './pages/SettingsPage';
+
+const MatchDetailPage = lazy(() =>
+  import('./pages/MatchDetailPage').then((m) => ({ default: m.MatchDetailPage }))
+);
+const TopPicksPage = lazy(() =>
+  import('./pages/TopPicksPage').then((m) => ({ default: m.TopPicksPage }))
+);
+const PlayerPropsPage = lazy(() =>
+  import('./pages/PlayerPropsPage').then((m) => ({ default: m.PlayerPropsPage }))
+);
+const TrendsPage = lazy(() =>
+  import('./pages/TrendsPage').then((m) => ({ default: m.TrendsPage }))
+);
+const SimulatorPage = lazy(() =>
+  import('./pages/SimulatorPage').then((m) => ({ default: m.SimulatorPage }))
+);
+const PaperTradingPage = lazy(() =>
+  import('./pages/PaperTradingPage').then((m) => ({ default: m.PaperTradingPage }))
+);
+const CalculatorsPage = lazy(() =>
+  import('./pages/CalculatorsPage').then((m) => ({ default: m.CalculatorsPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+
+function PageSkeleton() {
+  return (
+    <div className="space-y-4">
+      <div className="h-28 animate-pulse rounded-2xl bg-[#111520]" />
+      <div className="grid gap-5 md:grid-cols-2">
+        <div className="h-64 animate-pulse rounded-2xl bg-[#111520]" />
+        <div className="h-64 animate-pulse rounded-2xl bg-[#111520]" />
+      </div>
+    </div>
+  );
+}
 
 const DISCLAIMER_STORAGE_KEY = 'edgepulse_disclaimer_accepted_v1';
 const SETTINGS_STORAGE_KEY = 'edgepulse_api_settings_v1';
@@ -138,18 +168,16 @@ export function App() {
     return readStorage<BetSlipLeg[]>(SLIP_STORAGE_KEY, []);
   });
 
-  // Desktop wide screens show Bet-Slip open by default
-  const [isSlipOpen, setIsSlipOpen] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      return window.innerWidth >= 1280 || Boolean(decodeSlipFromUrl());
-    }
-    return true;
-  });
+  // Bet-Slip stays collapsed by default until opened or a shared ?slip= link is loaded
+  const [isSlipOpen, setIsSlipOpen] = useState<boolean>(() =>
+    Boolean(decodeSlipFromUrl())
+  );
 
   // Paper-Trading Bankroll & Tickets
   const [paperTickets, setPaperTickets] = useState<PaperTradeTicket[]>(() =>
     readStorage(PAPER_STORAGE_KEY, INITIAL_SAMPLE_PAPER_TRADES)
   );
+  const [lastAutoSettledCount, setLastAutoSettledCount] = useState(0);
 
   // Command Search Modal (Ctrl+K / Cmd+K)
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -183,16 +211,33 @@ export function App() {
     {}
   );
 
-  const loadAllData = useCallback(async (settings: ApiSettings) => {
-    setIsLoading(true);
-    const [fbRes, nbaRes] = await Promise.all([
-      fetchFootballMatches(settings),
-      fetchNbaMatches(settings),
-    ]);
-    setFootballData(fbRes);
-    setNbaData(nbaRes);
-    setIsLoading(false);
-  }, []);
+  const loadAllData = useCallback(
+    async (settings: ApiSettings, forceRefresh = false) => {
+      setIsLoading(true);
+      const [fbRes, nbaRes] = await Promise.all([
+        fetchFootballMatches(settings, forceRefresh),
+        fetchNbaMatches(settings, forceRefresh),
+      ]);
+      setFootballData(fbRes);
+      setNbaData(nbaRes);
+      setIsLoading(false);
+
+      // Auto-settle open Paper-Trading tickets against finished ESPN matches
+      const combinedMatches: SportMatch[] = [...fbRes.matches, ...nbaRes.matches];
+      setPaperTickets((prev) => {
+        const { updatedTickets, settledCount } = autoSettlePaperTickets(
+          prev,
+          combinedMatches
+        );
+        if (settledCount > 0) {
+          setLastAutoSettledCount(settledCount);
+          return updatedTickets;
+        }
+        return prev;
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     void loadAllData(apiSettings);
@@ -493,14 +538,15 @@ export function App() {
         onToggleSlip={() => setIsSlipOpen((v) => !v)}
         onOpenSearch={() => setIsSearchOpen(true)}
         isLoading={isLoading}
-        onRefresh={() => void loadAllData(apiSettings)}
+        onRefresh={() => void loadAllData(apiSettings, true)}
         onOpenDisclaimer={() => setShowDisclaimer(true)}
         bankrollUnits={availableBankrollUnits}
       />
 
       {/* Desktop Multi-Column Workspace + Collapsible Right Bet-Slip */}
-      <div className="mx-auto flex w-full max-w-[1600px] flex-1 gap-6 px-4 py-6 sm:px-6">
-        <main className="min-w-0 flex-1 space-y-5">
+      <div className="mx-auto flex w-full max-w-[1440px] flex-1 gap-6 px-4 py-6 sm:px-6">
+        <main className="min-w-0 flex-1 space-y-6">
+          <Suspense fallback={<PageSkeleton />}>
           {/* API Fallback Notice */}
           {(footballData?.notice || nbaData?.notice) && (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
@@ -697,6 +743,8 @@ export function App() {
               onSettleTicket={handleSettleTicket}
               onDeleteTicket={handleDeleteTicket}
               onResetBankroll={() => setPaperTickets(INITIAL_SAMPLE_PAPER_TRADES)}
+              onAutoSettle={() => void loadAllData(apiSettings, true)}
+              lastAutoSettledCount={lastAutoSettledCount}
             />
           )}
 
@@ -714,7 +762,23 @@ export function App() {
               onRemoveFavorite={toggleFavorite}
             />
           )}
+          </Suspense>
         </main>
+
+        {/* Compact Floating Bet-Slip Button when collapsed */}
+        {!isSlipOpen && (
+          <button
+            type="button"
+            onClick={() => setIsSlipOpen(true)}
+            className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-full border border-slate-700 bg-[#111520] px-4 py-3 text-xs font-bold text-white shadow-2xl transition hover:border-[#00FF87]/60 hover:bg-[#161c2b]"
+          >
+            <ReceiptText className="h-4 w-4 text-[#00FF87]" />
+            <span>Wettschein</span>
+            <span className="font-mono-num rounded-full bg-[#00FF87] px-2 py-0.5 text-[11px] font-extrabold text-slate-950">
+              {slipLegs.length}
+            </span>
+          </button>
+        )}
 
         {/* Collapsible Right Bet-Slip / Bet-Builder Sidebar */}
         <BetSlipSidebar

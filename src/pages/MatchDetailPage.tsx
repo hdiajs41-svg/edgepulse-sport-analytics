@@ -1,12 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   ArrowLeft,
   Check,
   CloudRain,
   Dices,
-  Flame,
   History,
   Plus,
   RotateCcw,
@@ -14,10 +12,10 @@ import {
   Share2,
   Shield,
   Sliders,
-  Sparkles,
   TrendingDown,
   UserCheck,
   UserMinus,
+  Users,
   Wind,
 } from 'lucide-react';
 import {
@@ -27,6 +25,7 @@ import {
   Cell,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -44,10 +43,15 @@ import {
   WhatIfParams,
 } from '../types/sports';
 import { formatGermanDateTime } from '../utils/dateTime';
-import { formatOdds, formatPercent } from '../engine/oddsCalculator';
+import { calculateValueBet, formatOdds, formatPercent } from '../engine/oddsCalculator';
 import { runMonteCarloSimulation } from '../engine/monteCarloEngine';
+import { evaluatePlayerProps } from '../engine/usageAndPropsEngine';
 import { ProbabilityBar } from '../components/ProbabilityBar';
 import { getMatchShareUrl } from '../utils/urlRouter';
+import {
+  EspnMatchSummaryData,
+  fetchEspnMatchSummary,
+} from '../services/espnSummaryApi';
 
 interface MatchDetailPageProps {
   match: SportMatch;
@@ -62,6 +66,21 @@ interface MatchDetailPageProps {
   onBack: () => void;
 }
 
+type DetailTab = 'overview' | 'props' | 'matchup' | 'simulator';
+
+function SourceBadge({ source }: { source: 'live' | 'model' }) {
+  return source === 'live' ? (
+    <span className="inline-flex items-center gap-1 rounded-md bg-[#00FF87]/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#00FF87]">
+      <span className="h-1.5 w-1.5 rounded-full bg-[#00FF87]" />
+      LIVE
+    </span>
+  ) : (
+    <span className="inline-flex items-center rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+      MODELL
+    </span>
+  );
+}
+
 function FormBadges({ form }: { form: FormResult[] }) {
   return (
     <div className="flex items-center gap-1">
@@ -69,14 +88,14 @@ function FormBadges({ form }: { form: FormResult[] }) {
         const label = res === 'W' ? 'S' : res === 'D' ? 'U' : 'N';
         const cls =
           res === 'W'
-            ? 'border-emerald-500/40 bg-emerald-500/20 text-[#00FF87]'
+            ? 'bg-[#00FF87]/15 text-[#00FF87]'
             : res === 'D'
-            ? 'border-slate-600 bg-slate-700/40 text-slate-300'
-            : 'border-rose-500/40 bg-rose-500/15 text-rose-300';
+            ? 'bg-slate-800 text-slate-300'
+            : 'bg-rose-500/15 text-rose-400';
         return (
           <span
             key={i}
-            className={`font-mono-num flex h-6 w-6 items-center justify-center rounded-md border text-[11px] font-bold ${cls}`}
+            className={`font-mono-num flex h-6 w-6 items-center justify-center rounded-md text-[11px] font-bold ${cls}`}
           >
             {label}
           </span>
@@ -98,899 +117,877 @@ export function MatchDetailPage({
   onToggleSlipLeg,
   onBack,
 }: MatchDetailPageProps) {
-  const [copied, setCopied] = useState(false);
-  const [mcSeed, setMcSeed] = useState(1);
+  const [activeTab, setActiveTab] = useState<DetailTab>('overview');
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [mcResult, setMcResult] = useState<MonteCarloResult | null>(null);
+  const [customOdds, setCustomOdds] = useState('');
+  const [customSide, setCustomSide] = useState<'home' | 'draw' | 'away'>('home');
+  const [espnSummary, setEspnSummary] = useState<EspnMatchSummaryData | null>(null);
+  const [loadingSummary, setLoadingSummary] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingSummary(true);
+    setEspnSummary(null);
+    void fetchEspnMatchSummary(match).then((res) => {
+      if (!active) return;
+      setEspnSummary(res);
+      setLoadingSummary(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [match]);
 
   const isFootball = match.sport === 'football' && prediction.sport === 'football';
   const iso = match.sport === 'football' ? match.kickoffIso : match.tipoffIso;
-  const { relativeDay, dateLabel, timeLabel } = formatGermanDateTime(iso);
+  const { dateLabel, timeLabel } = formatGermanDateTime(iso);
+  const fullLabel = `${dateLabel}, ${timeLabel}`;
+  const matchTitle = `${match.homeTeam.shortName} vs. ${match.awayTeam.shortName}`;
 
-  const monteCarlo: MonteCarloResult = useMemo(() => {
-    void mcSeed;
-    return runMonteCarloSimulation(match, prediction, 10000);
-  }, [match, prediction, mcSeed]);
+  // Merge live ESPN props if available, otherwise fall back to model props
+  const effectiveProps = useMemo(() => {
+    if (espnSummary && espnSummary.liveProps.length > 0) {
+      return evaluatePlayerProps(espnSummary.liveProps, {}, whatIf);
+    }
+    return matchProps;
+  }, [espnSummary, matchProps, whatIf]);
 
-  const handleCopyLink = async () => {
+  const effectiveH2h =
+    espnSummary && espnSummary.h2h.length > 0 ? espnSummary.h2h : match.h2h;
+
+  const h2hSource: 'live' | 'model' =
+    espnSummary?.h2hSource === 'live' ? 'live' : 'model';
+  const propsSource: 'live' | 'model' =
+    espnSummary?.propsSource === 'live' ? 'live' : 'model';
+  const injuriesSource: 'live' | 'model' =
+    espnSummary?.injuriesSource === 'live' ? 'live' : 'model';
+  const rostersSource: 'live' | 'model' =
+    espnSummary?.rostersSource === 'live' ? 'live' : 'model';
+
+  const handleCopyUrl = async () => {
     const url = getMatchShareUrl(match.id);
     try {
       await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 1800);
     } catch {
-      window.prompt('Direkte Spiel-URL:', url);
+      window.prompt('Match-URL kopieren:', url);
     }
   };
 
-  const matchTitle = `${match.homeTeam.shortName} vs. ${match.awayTeam.shortName}`;
+  const handleRunMonteCarlo = () => {
+    const res = runMonteCarloSimulation(match, prediction, 10000);
+    setMcResult(res);
+  };
+
+  const parsedCustom = parseFloat(customOdds.replace(',', '.'));
+  const customProb =
+    customSide === 'home'
+      ? prediction.homeWinProb
+      : customSide === 'away'
+      ? prediction.awayWinProb
+      : isFootball && prediction.sport === 'football'
+      ? prediction.drawProb
+      : 0;
+  const customEv =
+    customOdds.trim() !== '' && Number.isFinite(parsedCustom)
+      ? calculateValueBet(customProb, parsedCustom)
+      : null;
+
+  const marketLegs: BetSlipLeg[] = useMemo(() => {
+    const legs: BetSlipLeg[] = [
+      {
+        id: `leg-${match.id}-home`,
+        matchId: match.id,
+        sport: match.sport,
+        matchTitle,
+        selectionLabel: `${match.homeTeam.name} Sieg`,
+        marketType: '1X2 / Moneyline',
+        side: 'home',
+        bookieOdds: match.marketOdds.home,
+        fairOdds: prediction.fairOdds.home,
+        modelProb: prediction.homeWinProb,
+        teamId: match.homeTeam.id,
+      },
+    ];
+    if (isFootball && prediction.sport === 'football' && match.marketOdds.draw) {
+      legs.push({
+        id: `leg-${match.id}-draw`,
+        matchId: match.id,
+        sport: 'football',
+        matchTitle,
+        selectionLabel: 'Unentschieden (X)',
+        marketType: '1X2 / Moneyline',
+        side: 'draw',
+        bookieOdds: match.marketOdds.draw,
+        fairOdds: prediction.fairOdds.draw,
+        modelProb: prediction.drawProb,
+      });
+    }
+    legs.push({
+      id: `leg-${match.id}-away`,
+      matchId: match.id,
+      sport: match.sport,
+      matchTitle,
+      selectionLabel: `${match.awayTeam.name} Sieg`,
+      marketType: '1X2 / Moneyline',
+      side: 'away',
+      bookieOdds: match.marketOdds.away,
+      fairOdds: prediction.fairOdds.away,
+      modelProb: prediction.awayWinProb,
+      teamId: match.awayTeam.id,
+    });
+    return legs;
+  }, [match, prediction, isFootball, matchTitle]);
+
   const weaknesses =
     match.sport === 'football' ? match.tacticalWeaknesses : match.dvpWeaknesses;
 
-  const mainLegs: BetSlipLeg[] =
-    isFootball && prediction.sport === 'football'
-      ? [
-          {
-            id: `leg-${match.id}-home`,
-            matchId: match.id,
-            sport: 'football',
-            matchTitle,
-            selectionLabel: `${match.homeTeam.name} Sieg (1)`,
-            marketType: '1X2 / Moneyline',
-            side: 'home',
-            teamId: match.homeTeam.id,
-            bookieOdds: match.marketOdds.home,
-            fairOdds: prediction.fairOdds.home,
-            modelProb: prediction.homeWinProb,
-          },
-          {
-            id: `leg-${match.id}-draw`,
-            matchId: match.id,
-            sport: 'football',
-            matchTitle,
-            selectionLabel: `Unentschieden (X) · ${matchTitle}`,
-            marketType: '1X2 / Moneyline',
-            side: 'draw',
-            bookieOdds: match.marketOdds.draw ?? 3.6,
-            fairOdds: prediction.fairOdds.draw,
-            modelProb: prediction.drawProb,
-          },
-          {
-            id: `leg-${match.id}-away`,
-            matchId: match.id,
-            sport: 'football',
-            matchTitle,
-            selectionLabel: `${match.awayTeam.name} Sieg (2)`,
-            marketType: '1X2 / Moneyline',
-            side: 'away',
-            teamId: match.awayTeam.id,
-            bookieOdds: match.marketOdds.away,
-            fairOdds: prediction.fairOdds.away,
-            modelProb: prediction.awayWinProb,
-          },
-        ]
-      : [
-          {
-            id: `leg-${match.id}-home`,
-            matchId: match.id,
-            sport: 'nba',
-            matchTitle,
-            selectionLabel: `${match.homeTeam.name} Sieg`,
-            marketType: '1X2 / Moneyline',
-            side: 'home',
-            teamId: match.homeTeam.id,
-            bookieOdds: match.marketOdds.home,
-            fairOdds: prediction.fairOdds.home,
-            modelProb: prediction.homeWinProb,
-          },
-          {
-            id: `leg-${match.id}-over`,
-            matchId: match.id,
-            sport: 'nba',
-            matchTitle,
-            selectionLabel: `Über ${match.marketOdds.totalLine} Punkte`,
-            marketType: 'Über / Unter',
-            side: 'over',
-            bookieOdds: match.marketOdds.overOdds,
-            fairOdds: 1.85,
-            modelProb: 0.54,
-          },
-          {
-            id: `leg-${match.id}-away`,
-            matchId: match.id,
-            sport: 'nba',
-            matchTitle,
-            selectionLabel: `${match.awayTeam.name} Sieg`,
-            marketType: '1X2 / Moneyline',
-            side: 'away',
-            teamId: match.awayTeam.id,
-            bookieOdds: match.marketOdds.away,
-            fairOdds: prediction.fairOdds.away,
-            modelProb: prediction.awayWinProb,
-          },
-        ];
-
-  const isWhatIfActive =
-    whatIf.paceMultiplier !== DEFAULT_WHAT_IF.paceMultiplier ||
-    whatIf.homeAdvantageMultiplier !== DEFAULT_WHAT_IF.homeAdvantageMultiplier ||
-    whatIf.weather !== DEFAULT_WHAT_IF.weather ||
-    whatIf.formWeight !== DEFAULT_WHAT_IF.formWeight;
+  const tabs: Array<{ id: DetailTab; label: string }> = [
+    { id: 'overview', label: 'Übersicht & Quoten' },
+    { id: 'props', label: `Player Props (${effectiveProps.length})` },
+    { id: 'matchup', label: 'Verletzungen & Matchup' },
+    { id: 'simulator', label: 'Simulator' },
+  ];
 
   return (
     <div className="space-y-6">
-      {/* Top Navigation & Share Bar */}
+      {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           onClick={onBack}
-          className="flex items-center gap-2 rounded-xl border border-slate-800 bg-[#111520] px-3.5 py-2 text-xs font-bold text-slate-200 transition hover:border-slate-700 hover:text-white"
+          className="inline-flex items-center gap-2 rounded-lg bg-[#111520] px-3.5 py-2 text-xs font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span>Zurück zur Übersicht</span>
+          Zurück zu Spielen
         </button>
 
         <div className="flex items-center gap-2">
-          <span className="font-mono-num hidden rounded-lg border border-slate-800 bg-[#0B0E16] px-2.5 py-1.5 text-[11px] text-slate-400 sm:inline">
-            /match/{match.id}
-          </span>
+          {loadingSummary && (
+            <span className="text-xs text-slate-400">Lade Live-Details…</span>
+          )}
           <button
             type="button"
-            onClick={handleCopyLink}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#111520] px-3.5 py-2 text-xs font-bold text-white transition hover:border-[#00FF87]/50"
+            onClick={handleCopyUrl}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#111520] px-3 py-2 text-xs font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white"
           >
-            {copied ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-[#00FF87]" /> Spiel-URL kopiert!
-              </>
+            {copiedUrl ? (
+              <Check className="h-3.5 w-3.5 text-[#00FF87]" />
             ) : (
-              <>
-                <Share2 className="h-3.5 w-3.5 text-[#00FF87]" /> Direktlink kopieren
-              </>
+              <Share2 className="h-3.5 w-3.5" />
             )}
+            {copiedUrl ? 'Link kopiert' : 'Teilen'}
           </button>
         </div>
       </div>
 
-      {/* Hero Scoreboard */}
-      <section className="rounded-2xl border border-slate-800 bg-[#111520] p-5 shadow-xl">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`rounded-md border px-2.5 py-0.5 text-xs font-bold ${
-                isFootball
-                  ? 'border-blue-500/30 bg-blue-500/15 text-blue-300'
-                  : 'border-orange-500/30 bg-orange-500/15 text-orange-300'
-              }`}
-            >
-              {match.league}
-            </span>
-            <span className="text-xs text-slate-400">
-              {match.sport === 'football' ? match.matchday : match.stage} ·{' '}
-              {relativeDay} ({dateLabel}) · {timeLabel}
-            </span>
+      {/* Clean Scoreboard Header */}
+      <section className="rounded-2xl border border-slate-800/80 bg-[#111520] p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-slate-200">{match.league}</span>
+            <span>·</span>
+            <span>{fullLabel}</span>
+            <span>·</span>
+            <span>{match.sport === 'football' ? match.venue : match.arena}</span>
           </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {match.contextBadges.map((b, idx) => (
-              <span
-                key={idx}
-                title={b.description}
-                className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300"
-              >
-                {b.label}
-              </span>
-            ))}
-          </div>
+          {match.liveStatus === 'in' && (
+            <span className="font-mono-num inline-flex items-center gap-1.5 rounded-md bg-rose-500/15 px-2.5 py-1 text-xs font-bold text-rose-400">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+              LIVE {match.liveHomeScore ?? 0} : {match.liveAwayScore ?? 0}
+            </span>
+          )}
+          {match.liveStatus === 'post' && (
+            <span className="font-mono-num rounded-md bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-200">
+              Endstand {match.liveHomeScore ?? 0} : {match.liveAwayScore ?? 0}
+            </span>
+          )}
         </div>
 
-        <div className="my-5 grid grid-cols-1 items-center gap-6 md:grid-cols-[1fr_auto_1fr]">
-          {/* Home Team */}
-          <div className="flex items-center gap-4">
-            <div
-              style={{
-                backgroundColor: `${match.homeTeam.badgeColor}26`,
-                borderColor: `${match.homeTeam.badgeColor}66`,
-              }}
-              className="font-mono-num flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border text-lg font-extrabold text-white"
-            >
-              {match.homeTeam.shortName}
-            </div>
-            <div className="space-y-1.5">
-              <h1 className="text-lg font-extrabold text-white sm:text-xl">
+        <div className="grid items-center gap-6 md:grid-cols-3">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <span
+                className="h-3 w-3 rounded-full"
+                style={{ backgroundColor: match.homeTeam.badgeColor }}
+              />
+              <h1 className="text-xl font-extrabold text-white">
                 {match.homeTeam.name}
               </h1>
-              <p className="text-xs text-slate-400">
-                {match.sport === 'football'
-                  ? `Heimstärke ${match.homeTeam.homeStrength}/100 · Elo ${match.homeTeam.elo}`
-                  : `Bilanz ${match.homeTeam.record} · ORtg ${match.homeTeam.offensiveRating} / DRtg ${match.homeTeam.defensiveRating}`}
-              </p>
+            </div>
+            <div className="mt-2.5">
               <FormBadges form={match.homeTeam.form} />
             </div>
           </div>
 
-          {/* Center Score & Spread */}
-          <div className="flex flex-col items-center rounded-2xl border border-slate-800 bg-[#0B0E16] px-6 py-4 text-center">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-              {isWhatIfActive ? 'Simulierte Live-Prognose' : 'Modell-Endstand'}
-            </span>
+          <div className="text-center">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+              Modell-Prognose
+            </div>
             <div className="font-mono-num mt-1 text-3xl font-extrabold text-white">
               {prediction.predictedScore.home} : {prediction.predictedScore.away}
             </div>
-            {isFootball && prediction.sport === 'football' ? (
-              <p className="font-mono-num mt-1 text-xs text-blue-300">
-                xG {prediction.expectedHomeGoals.toFixed(2)} –{' '}
-                {prediction.expectedAwayGoals.toFixed(2)} · Über 2,5:{' '}
-                {formatPercent(prediction.factors.over25Prob)}
-              </p>
-            ) : (
-              prediction.sport === 'nba' && (
-                <p className="font-mono-num mt-1 text-xs text-orange-300">
-                  Spread {prediction.predictedSpread > 0 ? '+' : ''}
-                  {prediction.predictedSpread.toFixed(1)} · Total{' '}
-                  {prediction.predictedTotal.toFixed(1)} Pkt
-                </p>
-              )
+            {!isFootball && prediction.sport === 'nba' && (
+              <div className="mt-1 text-xs text-slate-400">
+                Spread: {prediction.predictedSpread.toFixed(1)} · Total:{' '}
+                {prediction.predictedTotal.toFixed(1)}
+              </div>
             )}
           </div>
 
-          {/* Away Team */}
-          <div className="flex items-center justify-start gap-4 md:flex-row-reverse md:text-right">
-            <div
-              style={{
-                backgroundColor: `${match.awayTeam.badgeColor}26`,
-                borderColor: `${match.awayTeam.badgeColor}66`,
-              }}
-              className="font-mono-num flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border text-lg font-extrabold text-white"
-            >
-              {match.awayTeam.shortName}
-            </div>
-            <div className="flex flex-col items-start space-y-1.5 md:items-end">
-              <h2 className="text-lg font-extrabold text-white sm:text-xl">
+          <div className="md:text-right">
+            <div className="flex items-center gap-2.5 md:justify-end">
+              <h2 className="text-xl font-extrabold text-white">
                 {match.awayTeam.name}
               </h2>
-              <p className="text-xs text-slate-400">
-                {match.sport === 'football'
-                  ? `Auswärtsstärke ${match.awayTeam.awayStrength}/100 · Elo ${match.awayTeam.elo}`
-                  : `Bilanz ${match.awayTeam.record} · ORtg ${match.awayTeam.offensiveRating} / DRtg ${match.awayTeam.defensiveRating}`}
-              </p>
+              <span
+                className="h-3 w-3 rounded-full"
+                style={{ backgroundColor: match.awayTeam.badgeColor }}
+              />
+            </div>
+            <div className="mt-2.5 flex md:justify-end">
               <FormBadges form={match.awayTeam.form} />
             </div>
           </div>
         </div>
 
-        <ProbabilityBar
-          sport={match.sport}
-          homeLabel={match.homeTeam.name}
-          awayLabel={match.awayTeam.name}
-          homeProb={prediction.homeWinProb}
-          drawProb={prediction.sport === 'football' ? prediction.drawProb : undefined}
-          awayProb={prediction.awayWinProb}
-        />
-
-        {/* Quick Market Odds + Add to Bet-Slip */}
-        <div className="mt-4 grid gap-2.5 sm:grid-cols-3">
-          {mainLegs.map((leg) => {
-            const evPct = (leg.modelProb * leg.bookieOdds - 1) * 100;
-            const active = slipLegIds.includes(leg.id);
-            return (
-              <button
-                key={leg.id}
-                type="button"
-                onClick={() => onToggleSlipLeg(leg)}
-                className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
-                  active
-                    ? 'border-[#00FF87] bg-[#00FF87]/15'
-                    : 'border-slate-800 bg-[#0B0E16] hover:border-slate-700'
-                }`}
-              >
-                <div>
-                  <p className="text-xs font-bold text-white">{leg.selectionLabel}</p>
-                  <p className="font-mono-num text-[11px] text-slate-400">
-                    Fair {formatOdds(leg.fairOdds)} ·{' '}
-                    <span className={evPct > 0 ? 'text-[#00FF87]' : 'text-slate-400'}>
-                      {evPct > 0 ? '+' : ''}
-                      {evPct.toFixed(1)}% EV
-                    </span>
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono-num text-base font-extrabold text-white">
-                    {formatOdds(leg.bookieOdds)}
-                  </span>
-                  {active ? (
-                    <Check className="h-4 w-4 text-[#00FF87]" />
-                  ) : (
-                    <Plus className="h-4 w-4 text-slate-400" />
-                  )}
-                </div>
-              </button>
-            );
-          })}
+        <div className="mt-6">
+          <ProbabilityBar
+            sport={match.sport}
+            homeLabel={match.homeTeam.shortName}
+            awayLabel={match.awayTeam.shortName}
+            homeProb={prediction.homeWinProb}
+            drawProb={
+              isFootball && prediction.sport === 'football'
+                ? prediction.drawProb
+                : undefined
+            }
+            awayProb={prediction.awayWinProb}
+          />
         </div>
       </section>
 
-      {/* 2-Column Deep Grid: Injury/Usage Radar + What-If Simulator */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        {/* Verletzungs- & Usage-Bump-Radar */}
-        <section className="rounded-2xl border border-slate-800 bg-[#111520] p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="flex items-center gap-2 text-sm font-extrabold text-white">
-              <Activity className="h-4 w-4 text-rose-400" />
-              Verletzungs- &amp; Usage-Bump-Radar
+      {/* 4 Clean Tabs */}
+      <div className="flex items-center gap-2 overflow-x-auto border-b border-slate-800/80 pb-3">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`shrink-0 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+              activeTab === tab.id
+                ? 'bg-slate-800 text-white'
+                : 'text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: ÜBERSICHT & QUOTEN */}
+      {activeTab === 'overview' && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          {/* Fair vs Market Odds */}
+          <div className="rounded-2xl border border-slate-800/80 bg-[#111520] p-6">
+            <h3 className="mb-4 text-sm font-bold text-white">
+              Faire Quoten vs. Markt (+EV)
             </h3>
-            <span className="text-[11px] text-slate-400">
-              Star auf „Out“ setzen → Live-Umverteilung
-            </span>
+            <div className="space-y-3">
+              {marketLegs.map((leg) => {
+                const ev = (leg.modelProb * leg.bookieOdds - 1) * 100;
+                const inSlip = slipLegIds.includes(leg.id);
+                return (
+                  <div
+                    key={leg.id}
+                    className="flex items-center justify-between gap-3 rounded-xl bg-[#0B0E16] px-4 py-3"
+                  >
+                    <div>
+                      <div className="text-sm font-semibold text-white">
+                        {leg.selectionLabel}
+                      </div>
+                      <div className="text-xs text-slate-400">
+                        Modell: {formatPercent(leg.modelProb)} · Fair:{' '}
+                        <span className="font-mono-num text-slate-200">
+                          {formatOdds(leg.fairOdds)}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleSlipLeg(leg)}
+                      className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition ${
+                        inSlip
+                          ? 'bg-[#00FF87] text-slate-950'
+                          : ev >= 3
+                          ? 'bg-[#00FF87]/15 text-[#00FF87] hover:bg-[#00FF87]/25'
+                          : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                      }`}
+                    >
+                      {inSlip ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                      <span className="font-mono-num">{leg.bookieOdds.toFixed(2)}</span>
+                      <span className="font-mono-num text-[11px]">
+                        ({ev >= 0 ? `+${ev.toFixed(1)}%` : `${ev.toFixed(1)}%`})
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Custom Bookmaker Odds Check */}
+            <div className="mt-5 border-t border-slate-800/80 pt-4">
+              <div className="mb-2 text-xs font-semibold text-slate-300">
+                Eigene Buchmacher-Quote prüfen
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={customSide}
+                  onChange={(e) =>
+                    setCustomSide(e.target.value as 'home' | 'draw' | 'away')
+                  }
+                  className="rounded-lg border border-slate-800 bg-[#0B0E16] px-3 py-2 text-xs text-white"
+                >
+                  <option value="home">{match.homeTeam.shortName} Sieg</option>
+                  {isFootball && <option value="draw">Unentschieden</option>}
+                  <option value="away">{match.awayTeam.shortName} Sieg</option>
+                </select>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={customOdds}
+                  onChange={(e) => setCustomOdds(e.target.value)}
+                  placeholder="Quote z. B. 2.15"
+                  className="w-36 rounded-lg border border-slate-800 bg-[#0B0E16] px-3 py-2 text-xs text-white placeholder:text-slate-500"
+                />
+                {customEv && (
+                  <span
+                    className={`font-mono-num rounded-lg px-2.5 py-1.5 text-xs font-bold ${
+                      customEv.isValueBet
+                        ? 'bg-[#00FF87]/15 text-[#00FF87]'
+                        : 'bg-rose-500/15 text-rose-400'
+                    }`}
+                  >
+                    {customEv.isValueBet ? 'VALUE ' : 'Kein Value '}
+                    {customEv.expectedValuePct >= 0
+                      ? `+${customEv.expectedValuePct.toFixed(1)}% EV`
+                      : `${customEv.expectedValuePct.toFixed(1)}% EV`}
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
 
-          {matchProps.length === 0 ? (
-            <p className="text-xs text-slate-400">
-              Für diese Partie liegen aktuell keine Schlüsselspieler-Ausfälle vor.
-            </p>
+          {/* Line Movement Chart */}
+          <div className="rounded-2xl border border-slate-800/80 bg-[#111520] p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <TrendingDown className="h-4 w-4 text-[#00FF87]" />
+                <h3 className="text-sm font-bold text-white">
+                  Quoten-Verlauf (Markt vs. Fair)
+                </h3>
+              </div>
+              <SourceBadge source="model" />
+            </div>
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={match.lineMovement}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                  <XAxis dataKey="timeLabel" stroke="#64748b" fontSize={11} />
+                  <YAxis stroke="#64748b" fontSize={11} domain={['auto', 'auto']} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0B0E16',
+                      border: '1px solid #1e293b',
+                      borderRadius: '10px',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="marketHomeOdds"
+                    name="Markt Heim"
+                    stroke="#00FF87"
+                    strokeWidth={2}
+                    dot={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="fairHomeOdds"
+                    name="Modell Fair"
+                    stroke="#94a3b8"
+                    strokeDasharray="4 4"
+                    strokeWidth={1.5}
+                    dot={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: PLAYER PROPS */}
+      {activeTab === 'props' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-white">
+              Spieler-Prognosen &amp; 10-Spiele-Form
+            </h3>
+            <SourceBadge source={propsSource} />
+          </div>
+
+          {effectiveProps.length === 0 ? (
+            <div className="rounded-2xl border border-slate-800/80 bg-[#111520] p-8 text-center text-sm text-slate-400">
+              Für dieses Spiel liegen aktuell noch keine Spieler-Props vor.
+            </div>
           ) : (
-            <div className="space-y-2.5">
-              {matchProps.map((player) => {
-                const propLeg: BetSlipLeg = {
-                  id: `leg-prop-${player.id}-over`,
+            <div className="grid gap-5 md:grid-cols-2">
+              {effectiveProps.map((prop) => {
+                const chartData = prop.last10.map((v, idx) => ({
+                  g: `G${idx + 1}`,
+                  val: v,
+                }));
+                const overLeg: BetSlipLeg = {
+                  id: `leg-prop-${prop.id}-over`,
                   matchId: match.id,
                   sport: match.sport,
                   matchTitle,
-                  selectionLabel: `${player.playerName} Über ${player.line} ${player.propCategory}`,
+                  selectionLabel: `${prop.playerName} Über ${prop.line} ${prop.propCategory}`,
                   marketType: 'Player Prop',
                   side: 'over',
-                  teamId: player.teamId,
-                  playerId: player.id,
-                  bookieOdds: player.bookieOverOdds,
-                  fairOdds: player.fairOverOdds,
-                  modelProb: player.overProb,
+                  bookieOdds: prop.bookieOverOdds,
+                  fairOdds: prop.fairOverOdds,
+                  modelProb: prop.overProb,
+                  playerId: prop.id,
                 };
-                const inSlip = slipLegIds.includes(propLeg.id);
+                const inSlip = slipLegIds.includes(overLeg.id);
 
                 return (
                   <div
-                    key={player.id}
-                    className="rounded-xl border border-slate-800 bg-[#0B0E16] p-3"
+                    key={prop.id}
+                    className="rounded-2xl border border-slate-800/80 bg-[#111520] p-5"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start justify-between gap-3">
                       <div>
-                        <div className="flex items-center gap-2">
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
-                            {player.teamShort} · {player.position}
-                          </span>
-                          <span className="text-xs font-bold text-white">
-                            {player.playerName}
-                          </span>
-                          {player.usageBumpPct > 0 && (
-                            <span className="font-mono-num rounded bg-[#00FF87]/15 px-1.5 py-0.5 text-[10px] font-extrabold text-[#00FF87]">
-                              +{player.usageBumpPct}% Usage-Bump
-                            </span>
-                          )}
+                        <div className="text-sm font-bold text-white">
+                          {prop.playerName}
                         </div>
-                        <p className="font-mono-num mt-1 text-[11px] text-slate-400">
-                          {player.effectiveStatus === 'out' ? (
-                            <span className="text-rose-400">
-                              Spieler abgemeldet (OUT) – Anteile auf Teamkollegen verteilt
-                            </span>
-                          ) : (
-                            <>
-                              Linie {player.line} {player.propCategory} → Proj.{' '}
-                              <strong className="text-white">
-                                {player.adjustedProjection}
-                              </strong>{' '}
-                              (Basis {player.baseProjection}) ·{' '}
-                              <span
-                                className={
-                                  player.overEvPct > 0
-                                    ? 'font-bold text-[#00FF87]'
-                                    : 'text-slate-400'
-                                }
-                              >
-                                {player.overEvPct > 0 ? '+' : ''}
-                                {player.overEvPct}% EV
-                              </span>
-                            </>
-                          )}
-                        </p>
+                        <div className="text-xs text-slate-400">
+                          {prop.teamName} · {prop.position} · {prop.propCategory}
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => onToggleSlipLeg(overLeg)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                          inSlip
+                            ? 'bg-[#00FF87] text-slate-950'
+                            : 'bg-[#00FF87]/15 text-[#00FF87] hover:bg-[#00FF87]/25'
+                        }`}
+                      >
+                        {inSlip ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                        Über {prop.line} ({prop.overEvPct >= 0 ? `+${prop.overEvPct.toFixed(1)}%` : `${prop.overEvPct.toFixed(1)}%`})
+                      </button>
+                    </div>
 
-                      {/* Status Switcher + Quick Prop Add */}
-                      <div className="flex items-center gap-1.5">
-                        {(['fit', 'questionable', 'out'] as PlayerStatus[]).map(
-                          (st) => {
-                            const active = player.effectiveStatus === st;
-                            const label =
-                              st === 'fit'
-                                ? 'Fit'
-                                : st === 'questionable'
-                                ? 'GTD'
-                                : 'Out';
-                            return (
-                              <button
-                                key={st}
-                                type="button"
-                                onClick={() => onChangePlayerStatus(player.id, st)}
-                                className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
-                                  active
-                                    ? st === 'fit'
-                                      ? 'border-emerald-500/50 bg-emerald-500/20 text-[#00FF87]'
-                                      : st === 'questionable'
-                                      ? 'border-amber-500/50 bg-amber-500/20 text-amber-300'
-                                      : 'border-rose-500/50 bg-rose-500/20 text-rose-300'
-                                    : 'border-slate-800 bg-[#111520] text-slate-500 hover:text-slate-300'
-                                }`}
-                              >
-                                {st === 'fit' && (
-                                  <UserCheck className="mr-0.5 inline h-2.5 w-2.5" />
-                                )}
-                                {st === 'out' && (
-                                  <UserMinus className="mr-0.5 inline h-2.5 w-2.5" />
-                                )}
-                                {label}
-                              </button>
-                            );
-                          }
-                        )}
-
-                        {player.effectiveStatus !== 'out' && (
-                          <button
-                            type="button"
-                            onClick={() => onToggleSlipLeg(propLeg)}
-                            title="Über-Prop in den Wettschein"
-                            className={`ml-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
-                              inSlip
-                                ? 'border-[#00FF87] bg-[#00FF87]/20 text-[#00FF87]'
-                                : 'border-slate-700 bg-[#111520] text-slate-200 hover:border-[#00FF87]/50'
-                            }`}
-                          >
-                            Ü {formatOdds(player.bookieOverOdds)}
-                          </button>
-                        )}
-                      </div>
+                    <div className="mt-4 h-36">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={chartData}>
+                          <XAxis dataKey="g" stroke="#64748b" fontSize={10} />
+                          <YAxis stroke="#64748b" fontSize={10} width={28} />
+                          <ReferenceLine
+                            y={prop.line}
+                            stroke="#94a3b8"
+                            strokeDasharray="3 3"
+                          />
+                          <Bar dataKey="val" radius={[4, 4, 0, 0]}>
+                            {chartData.map((entry, idx) => (
+                              <Cell
+                                key={idx}
+                                fill={entry.val >= prop.line ? '#00FF87' : '#334155'}
+                              />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
                     </div>
                   </div>
                 );
               })}
             </div>
           )}
-        </section>
+        </div>
+      )}
 
-        {/* "Was-wäre-wenn" Live-Simulator */}
-        <section className="rounded-2xl border border-slate-800 bg-[#111520] p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="flex items-center gap-2 text-sm font-extrabold text-white">
-              <Sliders className="h-4 w-4 text-[#00FF87]" />
-              „Was-wäre-wenn“-Simulator (Live)
-            </h3>
-            {isWhatIfActive && (
+      {/* TAB 3: VERLETZUNGEN & MATCHUP */}
+      {activeTab === 'matchup' && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          {/* Live Injuries & Usage Bump */}
+          <div className="rounded-2xl border border-slate-800/80 bg-[#111520] p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-rose-400" />
+                <h3 className="text-sm font-bold text-white">
+                  Verletzungen &amp; Usage-Bump
+                </h3>
+              </div>
+              <SourceBadge source={injuriesSource} />
+            </div>
+
+            {espnSummary && espnSummary.injuries.length > 0 ? (
+              <div className="space-y-2.5">
+                {espnSummary.injuries.slice(0, 10).map((inj) => (
+                  <div
+                    key={inj.id}
+                    className="flex items-center justify-between gap-3 rounded-xl bg-[#0B0E16] px-4 py-2.5"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-white">
+                        {inj.name}{' '}
+                        <span className="font-normal text-slate-400">
+                          ({inj.teamName} · {inj.position})
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400">{inj.detail}</div>
+                    </div>
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        inj.status === 'out'
+                          ? 'bg-rose-500/15 text-rose-400'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {inj.status === 'out' ? 'OUT' : 'FRAGLICH'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {matchProps.slice(0, 6).map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-3 rounded-xl bg-[#0B0E16] px-4 py-2.5"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-white">{p.playerName}</div>
+                      <div className="text-[11px] text-slate-400">
+                        {p.teamName} · Usage {(p.usageShare * 100).toFixed(0)}%
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangePlayerStatus(
+                          p.id,
+                          p.effectiveStatus === 'out' ? 'fit' : 'out'
+                        )
+                      }
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                        p.effectiveStatus === 'out'
+                          ? 'bg-rose-500/15 text-rose-400'
+                          : 'bg-[#00FF87]/15 text-[#00FF87]'
+                      }`}
+                    >
+                      {p.effectiveStatus === 'out' ? (
+                        <>
+                          <UserMinus className="h-3 w-3" /> OUT
+                        </>
+                      ) : (
+                        <>
+                          <UserCheck className="h-3 w-3" /> FIT
+                        </>
+                      )}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Live Rosters / Lineups OR H2H */}
+          <div className="space-y-6">
+            {espnSummary && espnSummary.rosters.length > 0 && (
+              <div className="rounded-2xl border border-slate-800/80 bg-[#111520] p-6">
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Users className="h-4 w-4 text-slate-300" />
+                    <h3 className="text-sm font-bold text-white">Kader / Aufstellung</h3>
+                  </div>
+                  <SourceBadge source={rostersSource} />
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  {espnSummary.rosters.slice(0, 12).map((r) => (
+                    <div
+                      key={r.id}
+                      className="rounded-lg bg-[#0B0E16] px-3 py-2 text-slate-200"
+                    >
+                      <span className="font-mono-num mr-1.5 text-slate-500">
+                        #{r.jersey ?? '-'}
+                      </span>
+                      <span className="font-semibold">{r.name}</span>
+                      <span className="ml-1 text-[10px] text-slate-400">
+                        ({r.position})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* H2H */}
+            <div className="rounded-2xl border border-slate-800/80 bg-[#111520] p-6">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <History className="h-4 w-4 text-slate-300" />
+                  <h3 className="text-sm font-bold text-white">Head-to-Head (H2H)</h3>
+                </div>
+                <SourceBadge source={h2hSource} />
+              </div>
+              <div className="space-y-2">
+                {effectiveH2h.slice(0, 5).map((h, i) => (
+                  <div
+                    key={i}
+                    className="flex items-center justify-between rounded-xl bg-[#0B0E16] px-3.5 py-2.5 text-xs"
+                  >
+                    <span className="text-slate-500">{h.date}</span>
+                    <span className="font-medium text-slate-200">
+                      {h.homeTeam} vs. {h.awayTeam}
+                    </span>
+                    <span className="font-mono-num font-bold text-white">
+                      {h.homeScore}:{h.awayScore}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Referee & Matchup Weaknesses */}
+            <div className="rounded-2xl border border-slate-800/80 bg-[#111520] p-6">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-slate-300" />
+                  <h3 className="text-sm font-bold text-white">
+                    Matchup &amp; Schiedsrichter
+                  </h3>
+                </div>
+                <SourceBadge source="model" />
+              </div>
+              <div className="mb-3 rounded-xl bg-[#0B0E16] p-3 text-xs text-slate-300">
+                <div className="flex items-center gap-2 font-semibold text-white">
+                  <Scale className="h-3.5 w-3.5 text-slate-400" />
+                  {match.referee.name} ({match.referee.strictness})
+                </div>
+                <p className="mt-1 text-slate-400">
+                  {match.referee.cardsOrFoulsLabel}: {match.referee.avgCardsOrFouls} ·{' '}
+                  {match.referee.penaltyOrFtaRate}
+                </p>
+              </div>
+              <div className="space-y-2">
+                {weaknesses.slice(0, 3).map((w, i) => (
+                  <div
+                    key={i}
+                    className="rounded-xl bg-[#0B0E16] px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="font-semibold text-white">{w.category}</div>
+                    <div className="mt-0.5 text-slate-400">{w.edgeSummary}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: SIMULATOR (WHAT-IF + MONTE CARLO) */}
+      {activeTab === 'simulator' && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          {/* What-If Sliders */}
+          <div className="rounded-2xl border border-slate-800/80 bg-[#111520] p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sliders className="h-4 w-4 text-[#00FF87]" />
+                <h3 className="text-sm font-bold text-white">
+                  Was-wäre-wenn Regler
+                </h3>
+              </div>
               <button
                 type="button"
                 onClick={onResetWhatIf}
-                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0B0E16] px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white"
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white"
               >
                 <RotateCcw className="h-3 w-3" /> Reset
               </button>
-            )}
-          </div>
-
-          <div className="space-y-4 rounded-xl border border-slate-800 bg-[#0B0E16] p-4">
-            {/* Pace */}
-            <div>
-              <div className="flex justify-between text-xs">
-                <span className="font-semibold text-slate-300">
-                  Spieltempo (Pace-Faktor)
-                </span>
-                <span className="font-mono-num font-bold text-[#00FF87]">
-                  {Math.round(whatIf.paceMultiplier * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0.85"
-                max="1.15"
-                step="0.01"
-                value={whatIf.paceMultiplier}
-                onChange={(e) =>
-                  onChangeWhatIf({
-                    ...whatIf,
-                    paceMultiplier: parseFloat(e.target.value),
-                  })
-                }
-                className="mt-1.5 w-full accent-[#00FF87]"
-              />
             </div>
 
-            {/* Home Advantage */}
-            <div>
-              <div className="flex justify-between text-xs">
-                <span className="font-semibold text-slate-300">
-                  Heimvorteil-Gewichtung
-                </span>
-                <span className="font-mono-num font-bold text-blue-300">
-                  {Math.round(whatIf.homeAdvantageMultiplier * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="2"
-                step="0.1"
-                value={whatIf.homeAdvantageMultiplier}
-                onChange={(e) =>
-                  onChangeWhatIf({
-                    ...whatIf,
-                    homeAdvantageMultiplier: parseFloat(e.target.value),
-                  })
-                }
-                className="mt-1.5 w-full accent-blue-500"
-              />
-            </div>
-
-            {/* Form Weight */}
-            <div>
-              <div className="flex justify-between text-xs">
-                <span className="font-semibold text-slate-300">
-                  Form-Gewichtung (Letzte 5 Spiele)
-                </span>
-                <span className="font-mono-num font-bold text-orange-300">
-                  {Math.round(whatIf.formWeight * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="2"
-                step="0.1"
-                value={whatIf.formWeight}
-                onChange={(e) =>
-                  onChangeWhatIf({
-                    ...whatIf,
-                    formWeight: parseFloat(e.target.value),
-                  })
-                }
-                className="mt-1.5 w-full accent-orange-500"
-              />
-            </div>
-
-            {/* Football Weather */}
-            {isFootball && (
+            <div className="space-y-5 text-xs">
               <div>
-                <p className="mb-1.5 text-xs font-semibold text-slate-300">
-                  Wetter-Einfluss (Fußball-xG &amp; Flanken)
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { id: 'normal' as const, label: 'Trocken / Ideal', icon: Sparkles },
-                    { id: 'rain' as const, label: 'Regen (-9% xG)', icon: CloudRain },
-                    { id: 'wind' as const, label: 'Sturm (-14% xG)', icon: Wind },
-                  ].map((w) => {
-                    const Icon = w.icon;
-                    const active = whatIf.weather === w.id;
-                    return (
-                      <button
-                        key={w.id}
-                        type="button"
-                        onClick={() =>
-                          onChangeWhatIf({ ...whatIf, weather: w.id })
-                        }
-                        className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-bold transition ${
-                          active
-                            ? 'border-blue-500 bg-blue-500/20 text-white'
-                            : 'border-slate-800 bg-[#111520] text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        <Icon className="h-3.5 w-3.5" />
-                        <span>{w.label}</span>
-                      </button>
-                    );
-                  })}
+                <div className="mb-1.5 flex justify-between text-slate-300">
+                  <span>Spieltempo (Pace)</span>
+                  <span className="font-mono-num font-bold text-white">
+                    {whatIf.paceMultiplier.toFixed(2)}x
+                  </span>
                 </div>
+                <input
+                  type="range"
+                  min={0.85}
+                  max={1.15}
+                  step={0.01}
+                  value={whatIf.paceMultiplier}
+                  onChange={(e) =>
+                    onChangeWhatIf({
+                      ...whatIf,
+                      paceMultiplier: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#00FF87]"
+                />
               </div>
-            )}
-          </div>
-        </section>
-      </div>
 
-      {/* Monte Carlo Simulation (10,000x) + Line Movement Chart */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        {/* 10,000x Monte Carlo */}
-        <section className="rounded-2xl border border-slate-800 bg-[#111520] p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="flex items-center gap-2 text-sm font-extrabold text-white">
-                <Dices className="h-4 w-4 text-[#00FF87]" />
-                Monte-Carlo-Simulation (10.000 Durchläufe)
-              </h3>
-              <p className="text-xs text-slate-400">
-                Stochastische Tor-/Punkte-Verteilung &amp; Upset-Risiko
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMcSeed((s) => s + 1)}
-              className="flex items-center gap-1.5 rounded-xl bg-[#00FF87] px-3 py-1.5 text-xs font-extrabold text-[#090B10] shadow shadow-[#00FF87]/20 transition hover:bg-emerald-300"
-            >
-              <Dices className="h-3.5 w-3.5" />
-              10.000x neu simulieren
-            </button>
-          </div>
+              <div>
+                <div className="mb-1.5 flex justify-between text-slate-300">
+                  <span>Heimvorteil-Gewichtung</span>
+                  <span className="font-mono-num font-bold text-white">
+                    {whatIf.homeAdvantageMultiplier.toFixed(2)}x
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.5}
+                  step={0.05}
+                  value={whatIf.homeAdvantageMultiplier}
+                  onChange={(e) =>
+                    onChangeWhatIf({
+                      ...whatIf,
+                      homeAdvantageMultiplier: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#00FF87]"
+                />
+              </div>
 
-          <div className="mb-4 grid grid-cols-3 gap-2.5 text-center">
-            <div className="rounded-xl border border-slate-800 bg-[#0B0E16] p-2.5">
-              <p className="text-[10px] text-slate-400">Ø Sim-Ergebnis</p>
-              <p className="font-mono-num mt-0.5 text-sm font-extrabold text-white">
-                {monteCarlo.avgHomeScore} : {monteCarlo.avgAwayScore}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-800 bg-[#0B0E16] p-2.5">
-              <p className="text-[10px] text-slate-400">
-                Über {monteCarlo.overLine} Trefferquote
-              </p>
-              <p className="font-mono-num mt-0.5 text-sm font-extrabold text-[#00FF87]">
-                {monteCarlo.overHitPct}%
-              </p>
-            </div>
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5">
-              <p className="text-[10px] text-amber-200">
-                Upset-Risiko ({monteCarlo.underdogName})
-              </p>
-              <p className="font-mono-num mt-0.5 text-sm font-extrabold text-amber-300">
-                {monteCarlo.upsetRiskPct}%
-              </p>
-            </div>
-          </div>
+              <div>
+                <div className="mb-1.5 flex justify-between text-slate-300">
+                  <span>Form-Gewichtung</span>
+                  <span className="font-mono-num font-bold text-white">
+                    {whatIf.formWeight.toFixed(2)}x
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.8}
+                  step={0.05}
+                  value={whatIf.formWeight}
+                  onChange={(e) =>
+                    onChangeWhatIf({
+                      ...whatIf,
+                      formWeight: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#00FF87]"
+                />
+              </div>
 
-          <div className="h-48 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={monteCarlo.distribution}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
-                <XAxis
-                  dataKey="bucket"
-                  tick={{ fill: '#94A3B8', fontSize: 11 }}
-                  axisLine={{ stroke: '#334155' }}
-                />
-                <YAxis
-                  unit="%"
-                  tick={{ fill: '#94A3B8', fontSize: 11 }}
-                  axisLine={{ stroke: '#334155' }}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0B0E16',
-                    borderColor: '#334155',
-                    borderRadius: '12px',
-                    fontSize: '12px',
-                  }}
-                  formatter={(value) => [`${value}%`, 'Häufigkeit']}
-                />
-                <Bar dataKey="pct" radius={[6, 6, 0, 0]}>
-                  {monteCarlo.distribution.map((entry, idx) => (
-                    <Cell
-                      key={idx}
-                      fill={entry.isOverLine ? '#00FF87' : '#3B82F6'}
-                    />
+              {isFootball && (
+                <div className="flex items-center gap-2 pt-1">
+                  {(
+                    [
+                      { id: 'normal', label: 'Trocken', icon: null },
+                      { id: 'rain', label: 'Regen', icon: CloudRain },
+                      { id: 'wind', label: 'Starker Wind', icon: Wind },
+                    ] as const
+                  ).map((w) => (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() =>
+                        onChangeWhatIf({ ...whatIf, weather: w.id })
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        whatIf.weather === w.id
+                          ? 'bg-[#00FF87]/15 text-[#00FF87]'
+                          : 'bg-[#0B0E16] text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {w.icon && <w.icon className="h-3.5 w-3.5" />}
+                      {w.label}
+                    </button>
                   ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-
-          {/* Top 5 Most Frequent Outcomes */}
-          <div className="mt-4">
-            <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Top 5 häufigste Ausgänge aus 10.000 Simulationen
-            </p>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-              {monteCarlo.topOutcomes.map((o, i) => (
-                <div
-                  key={i}
-                  className="rounded-xl border border-slate-800 bg-[#0B0E16] p-2 text-center"
-                >
-                  <p className="font-mono-num text-xs font-extrabold text-white">
-                    {o.label}
-                  </p>
-                  <p className="font-mono-num text-[11px] text-[#00FF87]">
-                    {o.pct}%
-                  </p>
                 </div>
-              ))}
+              )}
+
+              {whatIf !== DEFAULT_WHAT_IF && (
+                <p className="text-[11px] text-slate-400">
+                  Alle Wahrscheinlichkeiten &amp; Quoten oben rechnen sofort live neu.
+                </p>
+              )}
             </div>
           </div>
-        </section>
 
-        {/* Line Movement (Markt vs. Modell Fair Odds) */}
-        <section className="rounded-2xl border border-slate-800 bg-[#111520] p-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="flex items-center gap-2 text-sm font-extrabold text-white">
-                <TrendingDown className="h-4 w-4 text-blue-400" />
-                Quoten-Verlauf (Line Movement &amp; Sharp Money)
-              </h3>
-              <p className="text-xs text-slate-400">
-                Heimsieg Buchmacher-Marktquote vs. Faire Modell-Linie
-              </p>
+          {/* 10,000x Monte Carlo */}
+          <div className="rounded-2xl border border-slate-800/80 bg-[#111520] p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Dices className="h-4 w-4 text-[#00FF87]" />
+                <h3 className="text-sm font-bold text-white">
+                  10.000x Monte-Carlo-Simulation
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleRunMonteCarlo}
+                className="rounded-lg bg-[#00FF87] px-3.5 py-2 text-xs font-extrabold text-slate-950 transition hover:bg-[#00e67a]"
+              >
+                10.000x simulieren
+              </button>
             </div>
-            {match.sharpSignal && (
-              <span className="inline-flex items-center gap-1 rounded-lg border border-[#00FF87]/40 bg-[#00FF87]/15 px-2.5 py-1 text-[11px] font-bold text-[#00FF87]">
-                <Flame className="h-3.5 w-3.5" />
-                Sharp Drop -{match.sharpSignal.dropPct}%
-              </span>
+
+            {!mcResult ? (
+              <div className="flex h-52 items-center justify-center rounded-xl bg-[#0B0E16] text-xs text-slate-400">
+                Klicke auf „10.000x simulieren“, um die Ergebnisverteilung zu berechnen.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-xl bg-[#0B0E16] p-3">
+                    <div className="text-[10px] text-slate-400">Heim</div>
+                    <div className="font-mono-num text-base font-bold text-white">
+                      {mcResult.homeWinPct.toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#0B0E16] p-3">
+                    <div className="text-[10px] text-slate-400">Upset-Risiko</div>
+                    <div className="font-mono-num text-base font-bold text-rose-400">
+                      {mcResult.upsetRiskPct.toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#0B0E16] p-3">
+                    <div className="text-[10px] text-slate-400">Auswärts</div>
+                    <div className="font-mono-num text-base font-bold text-white">
+                      {mcResult.awayWinPct.toFixed(1)}%
+                    </div>
+                  </div>
+                </div>
+
+                <div className="h-44">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={mcResult.distribution}>
+                      <XAxis dataKey="bucket" stroke="#64748b" fontSize={10} />
+                      <YAxis stroke="#64748b" fontSize={10} width={28} />
+                      <Bar dataKey="pct" fill="#00FF87" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
             )}
           </div>
-
-          {match.sharpSignal && (
-            <div className="mb-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-200">
-              <strong>Sharp-Indikator:</strong> {match.sharpSignal.label}
-            </div>
-          )}
-
-          <div className="h-52 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={match.lineMovement}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
-                <XAxis
-                  dataKey="timeLabel"
-                  tick={{ fill: '#94A3B8', fontSize: 11 }}
-                />
-                <YAxis
-                  domain={['auto', 'auto']}
-                  tick={{ fill: '#94A3B8', fontSize: 11 }}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0B0E16',
-                    borderColor: '#334155',
-                    borderRadius: '12px',
-                    fontSize: '12px',
-                  }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="marketHomeOdds"
-                  name="Markt-Quote (Heim)"
-                  stroke="#38BDF8"
-                  strokeWidth={2.5}
-                  dot={{ r: 4 }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="fairHomeOdds"
-                  name="Modell Fair-Quote"
-                  stroke="#00FF87"
-                  strokeWidth={2}
-                  strokeDasharray="5 5"
-                  dot={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-
-          {/* Referee Info Card */}
-          <div className="mt-4 rounded-xl border border-slate-800 bg-[#0B0E16] p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Scale className="h-4 w-4 text-amber-400" />
-                <span className="text-xs font-bold text-white">
-                  Schiedsrichter: {match.referee.name}
-                </span>
-              </div>
-              <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-200">
-                Linie: {match.referee.strictness}
-              </span>
-            </div>
-            <div className="mt-2 grid grid-cols-2 gap-2 text-xs text-slate-300">
-              <div>
-                <span className="text-slate-500">
-                  {match.referee.cardsOrFoulsLabel}:
-                </span>{' '}
-                <strong className="font-mono-num text-white">
-                  {match.referee.avgCardsOrFouls}
-                </strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Rate:</span>{' '}
-                <strong className="font-mono-num text-white">
-                  {match.referee.penaltyOrFtaRate}
-                </strong>
-              </div>
-            </div>
-            <p className="mt-1.5 text-[11px] text-slate-400">
-              {match.referee.homeBiasNote}
-            </p>
-          </div>
-        </section>
-      </div>
-
-      {/* Matchup Weaknesses (DvP / Tactics) + H2H */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-2xl border border-slate-800 bg-[#111520] p-5">
-          <h3 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-white">
-            <Shield className="h-4 w-4 text-orange-400" />
-            {isFootball
-              ? 'Taktische Matchup-Schwächen (Standards, Konter, Pressing)'
-              : 'NBA Matchup-Mismatches & Defense vs. Position (DvP)'}
-          </h3>
-          <div className="space-y-3">
-            {weaknesses.map((w, idx) => (
-              <div
-                key={idx}
-                className="rounded-xl border border-slate-800 bg-[#0B0E16] p-3.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-white">
-                    {w.category}
-                  </span>
-                  <span
-                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                      w.advantage === 'home'
-                        ? 'bg-[#00FF87]/15 text-[#00FF87]'
-                        : w.advantage === 'away'
-                        ? 'bg-sky-500/20 text-sky-300'
-                        : 'bg-slate-800 text-slate-300'
-                    }`}
-                  >
-                    {w.advantage === 'home'
-                      ? `Vorteil ${match.homeTeam.shortName}`
-                      : w.advantage === 'away'
-                      ? `Vorteil ${match.awayTeam.shortName}`
-                      : 'Ausgeglichen'}
-                  </span>
-                </div>
-                <div className="mt-2 flex items-center justify-between text-xs text-slate-300">
-                  <span>
-                    {match.homeTeam.shortName}:{' '}
-                    <strong className="font-mono-num text-white">
-                      {w.homeMetric}
-                    </strong>
-                  </span>
-                  <span>
-                    {match.awayTeam.shortName}:{' '}
-                    <strong className="font-mono-num text-white">
-                      {w.awayMetric}
-                    </strong>
-                  </span>
-                </div>
-                <p className="mt-1.5 text-[11px] text-slate-400">
-                  {w.edgeSummary}
-                </p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Last 5 H2H Meetings */}
-        <section className="rounded-2xl border border-slate-800 bg-[#111520] p-5">
-          <h3 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-white">
-            <History className="h-4 w-4 text-blue-400" />
-            Head-to-Head (Letzte Duelle)
-          </h3>
-          <div className="space-y-2">
-            {match.h2h.map((item, idx) => (
-              <div
-                key={idx}
-                className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#0B0E16] px-3.5 py-2.5 text-xs"
-              >
-                <span className="font-mono-num text-slate-400">{item.date}</span>
-                <div className="flex items-center gap-2 font-bold text-white">
-                  <span>{item.homeTeam}</span>
-                  <span className="font-mono-num rounded-md border border-slate-700 bg-[#111520] px-2 py-0.5">
-                    {item.homeScore} : {item.awayScore}
-                  </span>
-                  <span>{item.awayTeam}</span>
-                </div>
-                <span className="text-[11px] text-slate-400">
-                  {item.note || 'Pflichtspiel'}
-                </span>
-              </div>
-            ))}
-          </div>
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-slate-800 bg-[#0B0E16] p-3 text-[11px] text-slate-400">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-            <span>
-              Historische H2H-Ergebnisse dienen als taktischer Kontext – Kader-
-              und Trainerwechsel werden über die aktuellen Elo-/Rating-Werte
-              stärker gewichtet.
-            </span>
-          </div>
-        </section>
-      </div>
+        </div>
+      )}
     </div>
   );
 }

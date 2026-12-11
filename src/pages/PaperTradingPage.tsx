@@ -28,6 +28,8 @@ interface PaperTradingPageProps {
   ) => void;
   onDeleteTicket: (ticketId: string) => void;
   onResetBankroll: () => void;
+  onAutoSettle?: () => void;
+  lastAutoSettledCount?: number;
 }
 
 const STARTING_BANKROLL = 1000;
@@ -37,6 +39,8 @@ export function PaperTradingPage({
   onSettleTicket,
   onDeleteTicket,
   onResetBankroll,
+  onAutoSettle,
+  lastAutoSettledCount = 0,
 }: PaperTradingPageProps) {
   const summary = useMemo(() => {
     let bankroll = STARTING_BANKROLL;
@@ -145,14 +149,31 @@ export function PaperTradingPage({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onResetBankroll}
-          className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0B0E16] px-3.5 py-2 text-xs font-bold text-slate-300 transition hover:border-rose-500/40 hover:text-rose-300"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          Auf Demo-Start (1.000 U) zurücksetzen
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onAutoSettle && (
+            <button
+              type="button"
+              onClick={onAutoSettle}
+              className="flex items-center gap-1.5 rounded-xl bg-[#00FF87]/15 px-3.5 py-2 text-xs font-bold text-[#00FF87] transition hover:bg-[#00FF87]/25"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Scheine aktualisieren (Auto-Settlement)
+              {lastAutoSettledCount > 0 && (
+                <span className="rounded bg-[#00FF87] px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                  +{lastAutoSettledCount}
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onResetBankroll}
+            className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0B0E16] px-3.5 py-2 text-xs font-bold text-slate-300 transition hover:border-rose-500/40 hover:text-rose-300"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Auf Demo-Start (1.000 U) zurücksetzen
+          </button>
+        </div>
       </section>
 
       {/* KPI Strip */}
